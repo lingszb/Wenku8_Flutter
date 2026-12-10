@@ -8,6 +8,7 @@ import 'package:wenku8_flutter/archive_wave.dart';
 import 'package:wenku8_flutter/book_collection_mode.dart';
 import 'package:wenku8_flutter/book_collection_view_options.dart';
 import 'package:wenku8_flutter/book_grid_density.dart';
+import 'package:wenku8_flutter/book_shelf_preferences.dart';
 import 'package:wenku8_flutter/catalog.dart';
 import 'package:wenku8_flutter/library_state.dart';
 import 'package:wenku8_flutter/local_library_preferences.dart';
@@ -28,6 +29,25 @@ const book = Novel(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('adaptive shelf counts keep legacy custom settings', () {
+    final custom = BookShelfPreferences.parseOrDefault({
+      'minimumBooks': 3,
+      'maximumBooks': 10,
+      'repeatFill': true,
+    });
+    expect(custom.useAvailableCount, isFalse);
+    expect(custom.featuredCount(2), 0);
+    expect(custom.featuredCount(125), 10);
+
+    final adaptive = custom.copyWith(useAvailableCount: true);
+    expect(adaptive.featuredCount(0), 0);
+    expect(adaptive.featuredCount(1), 1);
+    expect(adaptive.featuredCount(125), 125);
+    expect(adaptive.shouldRepeatFill, isFalse);
+    expect(BookShelfPreferences.tryParse(adaptive.record), adaptive);
+    expect(adaptive.copyWith(useAvailableCount: false), custom);
+  });
 
   test(
     'legacy display defaults and independent preferences survive reload',
