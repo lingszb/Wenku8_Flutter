@@ -803,6 +803,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
   void _animateSpread(int spread) {
     final pager = _pager!;
     final current = (pager.page ?? 0) - _edgeSlots;
+    if (_swipeOrigin == null) _paperClock.touchY = .5;
     setState(() {
       _swipeOrigin ??= current.round();
       _programmaticTurn = true;

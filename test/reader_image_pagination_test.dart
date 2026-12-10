@@ -9,6 +9,7 @@ import 'package:wenku8_flutter/reader_content.dart';
 import 'package:wenku8_flutter/reader_illustrations.dart';
 import 'package:wenku8_flutter/reader_paged_view.dart';
 import 'package:wenku8_flutter/reader_pagination.dart';
+import 'package:wenku8_flutter/reader_paper_geometry.dart';
 import 'package:wenku8_flutter/reader_preferences.dart';
 import 'package:wenku8_flutter/reader_rich_content.dart';
 import 'package:wenku8_flutter/local_book_media.dart';
@@ -58,6 +59,41 @@ Future<ReaderPagination> _paginate(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('curved paper keeps a fixed hinge and joins both faces at the fold', () {
+    const size = Size(400, 700);
+    ReaderPaperGeometry paper(double progress, {double grip = .5}) =>
+        ReaderPaperGeometry(
+          size: size,
+          gap: 12,
+          progress: progress,
+          touchY: grip,
+        );
+
+    final resting = paper(0);
+    expect(resting.front.outline.getBounds(), Offset.zero & size);
+    expect(resting.back.indices, isEmpty);
+    final turned = paper(1);
+    expect(turned.front.indices, isEmpty);
+    expect(
+      turned.back.outline.getBounds(),
+      Rect.fromLTWH(-size.width, 0, size.width, size.height),
+    );
+
+    final halfway = paper(.5, grip: .2);
+    expect(halfway.front.positions.take(4), [0, 0, 0, size.height]);
+    expect(halfway.front.normals.first, greaterThan(0));
+    expect(halfway.back.normals.last, lessThan(0));
+    expect(
+      halfway.front.positions.skip(halfway.front.positions.length - 4),
+      halfway.back.positions.take(4),
+    );
+    expect(halfway.sheet.getBounds().width, greaterThan(size.width / 10));
+    expect(
+      halfway.front.positions,
+      isNot(orderedEquals(paper(.5, grip: .8).front.positions)),
+    );
+  });
 
   testWidgets('single image leaf expands across asymmetric text margins', (
     tester,

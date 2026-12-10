@@ -11,9 +11,7 @@ import 'package:wenku8_flutter/local_library_page.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('local shelf restores history beside import and opens it', (
-    tester,
-  ) async {
+  testWidgets('reading history belongs to the shelf header', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -31,7 +29,7 @@ void main() {
       root.deleteSync(recursive: true);
     });
 
-    await tester.pumpWidget(
+    Future<void> showHeader({required bool showcase}) => tester.pumpWidget(
       MaterialApp(
         home: Builder(
           builder: (context) => Scaffold(
@@ -39,6 +37,8 @@ void main() {
               books: books,
               state: state,
               repository: const DemoNovelRepository(),
+              showcase: showcase,
+              showHeader: false,
               onOpen: (_, _) {},
             ).buildHeader(context),
           ),
@@ -46,20 +46,17 @@ void main() {
       ),
     );
 
-    final import = find.byKey(const ValueKey('local-import-book'));
-    final history = find.byKey(const ValueKey('local-reading-history'));
-    final search = find.byKey(const ValueKey('local-search'));
-    expect(import, findsOneWidget);
+    final history = find.byKey(const ValueKey('shelf-reading-history'));
+    await showHeader(showcase: false);
+    expect(find.byKey(const ValueKey('local-import-book')), findsOneWidget);
+    expect(find.byKey(const ValueKey('local-batch-organizer')), findsOneWidget);
+    expect(find.byKey(const ValueKey('local-search')), findsOneWidget);
+    expect(history, findsNothing);
+
+    await showHeader(showcase: true);
+    expect(find.byKey(const ValueKey('local-import-book')), findsNothing);
+    expect(find.byKey(const ValueKey('local-batch-organizer')), findsNothing);
     expect(history, findsOneWidget);
-    expect(search, findsOneWidget);
-    expect(
-      tester.getTopLeft(import).dx,
-      lessThan(tester.getTopLeft(history).dx),
-    );
-    expect(
-      tester.getTopLeft(history).dx,
-      lessThan(tester.getTopLeft(search).dx),
-    );
 
     await tester.tap(history);
     await tester.pumpAndSettle();
