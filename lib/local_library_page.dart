@@ -55,7 +55,7 @@ const _localRowGlassAction = bool.fromEnvironment(
 );
 
 class LocalLibraryController extends ChangeNotifier {
-  VoidCallback? importBooks, search, refresh;
+  VoidCallback? importBooks, organizeBooks, search, refresh;
   bool importing = false;
   void changed() => notifyListeners();
 }
@@ -64,8 +64,6 @@ Widget _localLibraryHeader(
   BuildContext context,
   LocalLibraryController? controller, {
   bool back = false,
-  LibraryState? historyState,
-  NovelRepository? historyRepository,
 }) {
   Widget header() => Row(
     children: [
@@ -84,14 +82,14 @@ Widget _localLibraryHeader(
         label: '导入书籍',
         onPressed: controller?.importBooks,
       ),
-      if (historyState != null && historyRepository != null)
-        GlassIconButton(
-          key: const ValueKey('local-reading-history'),
-          icon: CupertinoIcons.clock,
-          label: '阅读历史',
-          onPressed: () =>
-              openReadingHistory(context, historyState, historyRepository),
-        ),
+      GlassIconButton(
+        key: const ValueKey('local-batch-organizer'),
+        icon: CupertinoIcons.checkmark_circle,
+        label: '批量整理',
+        onPressed: controller?.importing == true
+            ? null
+            : controller?.organizeBooks,
+      ),
       GlassIconButton(
         key: const ValueKey('local-search'),
         icon: CupertinoIcons.search,
@@ -133,32 +131,40 @@ class LocalLibraryPage extends StatefulWidget {
   final BookDocuments? documents;
   final CloudSourceSettings? cloudSettings;
   final VoidCallback? onSearch;
-  Widget buildHeader(BuildContext context) => showcase
-      ? Row(
-          children: [
-            if (showHeader)
-              GlassIconButton(
-                icon: CupertinoIcons.back,
-                label: '返回',
-                onPressed: () => Navigator.pop(context),
-              ),
-            const Expanded(
-              child: ArchiveMasthead(title: '书架', code: 'PERSONAL ARCHIVE'),
-            ),
-            GlassIconButton(
-              icon: CupertinoIcons.search,
-              label: '搜索书架',
-              onPressed: onSearch ?? controller?.search,
-            ),
-          ],
-        )
-      : _localLibraryHeader(
-          context,
-          controller,
-          back: showHeader,
-          historyState: state,
-          historyRepository: repository,
-        );
+  Widget buildHeader(BuildContext context) => _buildHeader(context, controller);
+
+  Widget _buildHeader(BuildContext context, LocalLibraryController? controls) {
+    if (!showcase) {
+      return _localLibraryHeader(context, controls, back: showHeader);
+    }
+    final shelfRepository = repository;
+    return Row(
+      children: [
+        if (showHeader)
+          GlassIconButton(
+            icon: CupertinoIcons.back,
+            label: '返回',
+            onPressed: () => Navigator.pop(context),
+          ),
+        const Expanded(
+          child: ArchiveMasthead(title: '书架', code: 'PERSONAL ARCHIVE'),
+        ),
+        if (shelfRepository != null)
+          GlassIconButton(
+            key: const ValueKey('shelf-reading-history'),
+            icon: CupertinoIcons.clock,
+            label: '阅读历史',
+            onPressed: () =>
+                openReadingHistory(context, state, shelfRepository),
+          ),
+        GlassIconButton(
+          icon: CupertinoIcons.search,
+          label: '搜索书架',
+          onPressed: onSearch ?? controls?.search,
+        ),
+      ],
+    );
+  }
 
   @override
   State<LocalLibraryPage> createState() => _LocalLibraryPageState();
@@ -358,6 +364,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     _controller.refresh = _reload;
     _controller.search = widget.onSearch ?? _toggleSearch;
     _controller.importBooks = _openImport;
+    _controller.organizeBooks = _openBatch;
     _importer.addListener(_importChanged);
     _importing = _importer.busy;
     _importProgress = _importer.progress;
@@ -865,6 +872,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     WidgetsBinding.instance.removeObserver(this);
     _controller
       ..importBooks = null
+      ..organizeBooks = null
       ..search = null
       ..refresh = null;
     if (widget.controller == null) _controller.dispose();
@@ -879,16 +887,6 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     _searchFocus.dispose();
     super.dispose();
   }
-
-  Widget _header(BuildContext context) => widget.showcase
-      ? widget.buildHeader(context)
-      : _localLibraryHeader(
-          context,
-          _controller,
-          back: true,
-          historyState: widget.state,
-          historyRepository: widget.repository,
-        );
 
   int? _lastRandomId;
   final _random = Random();
@@ -1006,7 +1004,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     final organization = _organization;
     final body = GlassHeaderLayout(
       showHeader: widget.showHeader,
-      header: _header(context),
+      header: widget._buildHeader(context, _controller),
       body: CompactMainPageControls(
         enabled: widget.compactMainPageControls,
         child: Column(
@@ -1082,38 +1080,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  if (widget.showcase)
-                                    _readingEntries()
-                                  else ...[
-                                    ContentPanel(
-                                      key: const ValueKey(
-                                        'local-batch-organizer',
-                                      ),
-                                      onTap: _importing ? null : _openBatch,
-                                      child: const Row(
-                                        children: [
-                                          ArchiveIcon.symbol(
-                                            ArchiveSymbol.wand,
-                                            size: 22,
-                                          ),
-                                          SizedBox(width: 12),
-                                          Expanded(
-                                            child: AppText(
-                                              '批量整理',
-                                              style: TextStyle(
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                          ),
-                                          ArchiveIcon.symbol(
-                                            ArchiveSymbol.forward,
-                                            size: 16,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(height: 14),
-                                  ],
+                                  if (widget.showcase) _readingEntries(),
                                   if (shelfMode)
                                     _shelfToolbar(
                                       organization!,
