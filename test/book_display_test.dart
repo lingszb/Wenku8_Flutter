@@ -94,8 +94,12 @@ void main() {
 
       expect(scene.debugFocus, 499);
       expect(scene.debugPoolCount, lessThan(books.length ~/ 4));
-      expect(find.text('Shelf book 500'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('archive-shelf-open')));
+      final caption = find.byKey(const ValueKey('archive-shelf-open'));
+      expect(
+        find.descendant(of: caption, matching: find.text('Shelf book 500')),
+        findsOneWidget,
+      );
+      await tester.tap(caption);
       expect(opened, 500);
       expect(tester.takeException(), isNull);
     },
