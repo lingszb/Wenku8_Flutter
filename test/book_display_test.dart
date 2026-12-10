@@ -49,6 +49,58 @@ void main() {
     expect(adaptive.copyWith(useAvailableCount: false), custom);
   });
 
+  testWidgets(
+    'large finite shelves mount a bounded window and reach the last book',
+    (tester) async {
+      final books = List.generate(
+        500,
+        (i) => Novel(
+          id: i + 1,
+          title: 'Shelf book ${i + 1}',
+          author: '',
+          genre: '',
+          summary: '',
+          colors: const [Colors.blue, Colors.grey],
+          chapters: const [],
+        ),
+      );
+      int? opened;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ArchiveFileCarousel(
+              books: books,
+              repeatFill: false,
+              reduceMotion: true,
+              onOpen: (book, _) => opened = book.id,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scrollable = find.byKey(const ValueKey('archive-file-carousel'));
+      final position = tester.state<ScrollableState>(scrollable).position;
+      final scene = tester.renderObject<ArchiveShelfSceneRender>(
+        find.byElementPredicate(
+          (element) =>
+              element is RenderObjectElement &&
+              element.renderObject is ArchiveShelfSceneRender,
+        ),
+      );
+      expect(scene.debugPoolCount, lessThan(books.length ~/ 4));
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+
+      expect(scene.debugFocus, 499);
+      expect(scene.debugPoolCount, lessThan(books.length ~/ 4));
+      expect(find.text('Shelf book 500'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('archive-shelf-open')));
+      expect(opened, 500);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   test(
     'legacy display defaults and independent preferences survive reload',
     () async {
