@@ -5,11 +5,11 @@ description: 为 Wenku8 Flutter 生成或评审项目内原创图标、状态姿
 
 # 项目图标与动效设计
 
-遵守[共享项目约束](../../PROJECT_GUIDE.md)。以当前代码和[图标系统规范](../../../docs/ICON_SYSTEM.md)为准，视觉语汇参考[设计规范](../../../docs/DESIGN.md)。图标试验场为忽略的本地文件 `.local-notes/design/library-lab/icon-playground.html`，由原始 `.local-notes/design/library-lab/icons.html` 逐字节复制；不要覆盖原始页。
+遵守[共享项目约束](../../PROJECT_GUIDE.md)。以当前代码和[图标系统规范](../../../docs/ICON_SYSTEM.md)为准，视觉语汇参考[设计规范](../../../docs/DESIGN.md)。图标试验场位于本地忽略目录 `assets/icon-playground/`，入口为 `assets/icon-playground/icon-playground.html`。
 
 ## 先读现状
 
-- 先在原始图标页和试验场检查已有图标、分组、明暗主题、选中状态及动作帧。沿用现有语义时优先复用，不要为了展示重复造图。
+- 先在试验场检查已有图标、分组、明暗主题、选中状态及动作帧。沿用现有语义时优先复用，不要为了展示重复造图。
 - 图标事实以 `lib/archive_icons.dart`、`lib/archive_icon_art.dart`、`lib/archive_icon_fold_art.dart` 和 `lib/archive_icon_motion.dart` 为准；输出与 Flutter 几何、当前图标系统或文档不一致时，先查明差异，不从旧截图臆测。
 - 把需求拆成语义、默认姿态、状态姿态和触发动作。区分持续状态（例如选中 / 未选中、播放 / 暂停）与一次性反馈（点击、入场）；静态信息图标保持安静。
 
@@ -23,10 +23,10 @@ description: 为 Wenku8 Flutter 生成或评审项目内原创图标、状态姿
 
 ## 加入本地试验场
 
-- 把候选添加到 `.local-notes/design/library-lab/icon-playground.html` 的 `assetData` 图标集合中，补齐 `id`、`label`、`group`、默认 `svg`、状态 `activeSvg`（若存在）以及顺序一致的 `frames`。在 `manifestData` 的图标表同步登记 ID、路径 / 来源说明和相关元数据；不要替换或删改已有图标数据。
+- 把候选添加到 `assets/icon-playground/icon-playground.html` 的 `assetData` 图标集合中，补齐 `id`、`label`、`group`、默认 `svg`、状态 `activeSvg`（若存在）以及顺序一致的 `frames`。在 `manifestData` 的图标表同步登记 ID、路径 / 来源说明和相关元数据；不要替换或删改已有图标数据。
 - 让候选使用页面已有的尺寸选择、姿态 / 配对选择、播放与逐帧滑杆、深色和减少动态效果选项。动作帧必须能停在中间检查；单纯展示 CSS 自动循环不足以供评审。
-- 保持页面现有暖纸色、墨色、细线与版面层级。只改候选所需的数据或最小页面逻辑，不重排整页或更改原始 `icons.html`。
-- 更新后检查 JSON 可解析、每个姿态的 SVG 可独立解析，记录候选 ID 和本次新增状态 / 帧。直接用浏览器打开 `.local-notes/design/library-lab/icon-playground.html`，确认网格、放大舞台、明暗主题、姿态切换与逐帧预览可用；评审目标是视觉一致性，静态检查不能代替页面观感。
+- 保持页面现有暖纸色、墨色、细线与版面层级。只改候选所需的数据或最小页面逻辑，不重排整页。
+- 更新后检查 JSON 可解析、每个姿态的 SVG 可独立解析，记录候选 ID 和本次新增状态 / 帧。直接用浏览器打开 `assets/icon-playground/icon-playground.html`，确认网格、放大舞台、明暗主题、姿态切换与逐帧预览可用；评审目标是视觉一致性，静态检查不能代替页面观感。
 - 用户根据试验场反馈后，直接调整候选并保留唯一当前版本；不要把未接受的图标接入 Flutter 生产组件。
 
 ## 动效约束
