@@ -163,7 +163,7 @@ class LocalBookMedia {
       !uri.hasQuery &&
       !uri.hasFragment &&
       RegExp(
-        r'^/(cover|cover-custom-[0-9]+|img-[0-9]+)\.(png|jpg|jpeg|webp|gif)$',
+        r'^/(cover|cover-(?:custom|illustration)-[0-9]+|img-[0-9]+)\.(png|jpg|jpeg|webp|gif)$',
       ).hasMatch(uri.path);
 
   static Future<Uint8List> load(String source) {

@@ -5,12 +5,13 @@ import 'package:flutter/material.dart';
 
 import 'app_ui.dart';
 import 'app_search_field.dart';
+import 'book_identity.dart';
 import 'catalog.dart';
 import 'offline_cache.dart';
 import 'library_state.dart' show ReadingPosition;
 import 'library_reflow.dart';
 
-enum ReaderCatalogueAction { returnToReadingPoint }
+enum ReaderCatalogueAction { returnToReadingPoint, openIllustrations }
 
 /// A bounded, lazy chapter picker using the existing glass drawer. The current
 /// chapter is the scroll origin, so locating it never lays out earlier rows.
@@ -225,12 +226,36 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
               label: _searchOpen ? '收起搜索' : '搜索目录',
               onPressed: _toggleSearch,
             ),
-            GlassTextButton(
-              key: const ValueKey('reader-catalogue-order'),
-              compact: true,
-              selected: _reversed,
-              onPressed: _toggleOrder,
-              child: AppText(_reversed ? '倒序' : '正序'),
+            if (isLocalBook(widget.novel.id))
+              GlassIconButton.custom(
+                key: const ValueKey('reader-catalogue-illustrations'),
+                label: '查看本卷插图',
+                onPressed: () => Navigator.pop(
+                  context,
+                  ReaderCatalogueAction.openIllustrations,
+                ),
+                child: ArchiveIcon.symbol(
+                  ArchiveSymbol.volumeIllustrations,
+                  size: 22,
+                  animate: !widget.reduceMotion,
+                ),
+              ),
+            MergeSemantics(
+              child: Semantics(
+                selected: _reversed,
+                child: GlassIconButton.custom(
+                  key: const ValueKey('reader-catalogue-order'),
+                  label: _reversed ? '目录倒序，切换为正序' : '目录正序，切换为倒序',
+                  haptic: HapticCue.selection,
+                  onPressed: _toggleOrder,
+                  child: ArchiveIcon.symbol(
+                    ArchiveSymbol.catalogueOrder,
+                    size: 22,
+                    active: _reversed,
+                    animate: !widget.reduceMotion,
+                  ),
+                ),
+              ),
             ),
             GlassIconButton(
               icon: CupertinoIcons.xmark,

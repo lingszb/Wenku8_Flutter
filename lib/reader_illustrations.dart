@@ -571,6 +571,7 @@ class ReaderIllustration extends StatefulWidget {
     super.key,
     required this.url,
     this.onOpen,
+    this.openLabel,
     this.onLongPress,
     this.cache,
     this.fullScreen = false,
@@ -583,6 +584,9 @@ class ReaderIllustration extends StatefulWidget {
   });
   final String url;
   final VoidCallback? onOpen;
+
+  /// Exposes a gallery action only after pixels have decoded successfully.
+  final String? openLabel;
   final VoidCallback? onLongPress;
   final ReaderIllustrationCache? cache;
   final bool fullScreen;
@@ -748,7 +752,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
                 behavior: widget.onOpen != null || widget.onLongPress != null
                     ? HitTestBehavior.opaque
                     : HitTestBehavior.deferToChild,
-                onTap: widget.onOpen == null
+                onTap: widget.onOpen == null || widget.openLabel != null
                     ? null
                     : () {
                         AppHaptics.play(context, HapticCue.action);
@@ -761,12 +765,14 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
                         widget.onLongPress!();
                       },
                 child: Semantics(
-                  label: widget.onLongPress != null
+                  label: widget.openLabel != null
+                      ? null
+                      : widget.onLongPress != null
                       ? '章节插图，长按查看大图'
                       : widget.onOpen != null
                       ? '章节插图，点击查看大图'
                       : '章节插图',
-                  image: true,
+                  image: widget.openLabel == null,
                   child: _IllustrationPixels(
                     cache: _cache,
                     url: widget.url,
@@ -784,6 +790,20 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
                       fullScreen: widget.fullScreen,
                       detailResolution: widget.detailResolution,
                     ),
+                    decodedBuilder: widget.openLabel == null
+                        ? null
+                        : (context, child) => Semantics(
+                            button: true,
+                            label: widget.openLabel,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () {
+                                AppHaptics.play(context, HapticCue.action);
+                                widget.onOpen?.call();
+                              },
+                              child: child,
+                            ),
+                          ),
                     errorBuilder: (context, error, stack) =>
                         widget.url.startsWith('wenku-local:')
                         ? localRetry()
@@ -821,6 +841,7 @@ class _IllustrationPixels extends StatefulWidget {
     required this.height,
     required this.cacheWidth,
     required this.errorBuilder,
+    this.decodedBuilder,
   });
   final ReaderIllustrationCache cache;
   final String url;
@@ -829,6 +850,7 @@ class _IllustrationPixels extends StatefulWidget {
   final double width, height;
   final int cacheWidth;
   final ImageErrorWidgetBuilder errorBuilder;
+  final TransitionBuilder? decodedBuilder;
 
   @override
   State<_IllustrationPixels> createState() => _IllustrationPixelsState();
@@ -885,7 +907,7 @@ class _IllustrationPixelsState extends State<_IllustrationPixels> {
         // cached frame must not wait for the route and another cover reveal.
         // Keep gapless pixels while the same image upgrades its decode size.
         return _decoded
-            ? child
+            ? widget.decodedBuilder?.call(context, child) ?? child
             : const LoadingSkeleton(
                 layout: SkeletonLayout.cover,
                 label: '正在解码插图',

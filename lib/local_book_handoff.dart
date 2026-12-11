@@ -14,7 +14,7 @@ class LocalHandoffFile {
     'length': length,
   };
   static bool validName(String name) => RegExp(
-    r'^(book\.json|original|decoded\.txt|media\.json|((layout-rich-v[123]|layout-markup-v1)/)?c[1-9][0-9]{0,5}\.txt|(cover|cover-custom-[0-9]+|img-[0-9]+)\.(png|jpg|jpeg|webp|gif))$',
+    r'^(book\.json|original|decoded\.txt|media\.json|((layout-rich-v[123]|layout-markup-v1)/)?c[1-9][0-9]{0,5}\.txt|(cover|cover-(?:custom|illustration)-[0-9]+|img-[0-9]+)\.(png|jpg|jpeg|webp|gif))$',
   ).hasMatch(name);
   static int limit(String name) => switch (name) {
     'book.json' => 4 * 1024 * 1024,
@@ -103,7 +103,9 @@ class LocalBookHandoff {
           '$id' != e.key ||
           (!originals.containsKey(id) && id != series?.id) ||
           e.value is! String ||
-          !RegExp(r'^cover-custom-[0-9]+\.png$').hasMatch(e.value)) {
+          !RegExp(
+            r'^cover-(?:custom|illustration)-[0-9]+\.png$',
+          ).hasMatch(e.value)) {
         bad();
       }
       covers[id] = e.value;

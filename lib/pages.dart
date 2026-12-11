@@ -4269,30 +4269,42 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     }
   }
 
-  Widget _directoryHeading(BuildContext context) => Row(
-    children: [
-      Expanded(
-        child: ArchiveSection(
-          title: '目录',
-          code: '02 / CONTENTS',
-          subtitle: _directoryCountLabel,
+  Widget _directoryHeading(BuildContext context) {
+    final canReorder =
+        !isLoading &&
+        loadError == null &&
+        novel.directory.length >= 2 &&
+        !_catalogueOrderSaving;
+    return Row(
+      children: [
+        Expanded(
+          child: ArchiveSection(
+            title: '目录',
+            code: '02 / CONTENTS',
+            subtitle: _directoryCountLabel,
+          ),
         ),
-      ),
-      GlassTextButton(
-        key: const ValueKey('detail-catalogue-order'),
-        compact: true,
-        selected: _catalogueReversed,
-        onPressed:
-            isLoading ||
-                loadError != null ||
-                novel.directory.length < 2 ||
-                _catalogueOrderSaving
-            ? null
-            : _toggleCatalogueOrder,
-        child: AppText(_catalogueReversed ? '倒序' : '正序'),
-      ),
-    ],
-  );
+        MergeSemantics(
+          child: Semantics(
+            selected: _catalogueReversed,
+            child: GlassIconButton.custom(
+              key: const ValueKey('detail-catalogue-order'),
+              label: _catalogueReversed ? '目录倒序，切换为正序' : '目录正序，切换为倒序',
+              haptic: HapticCue.selection,
+              onPressed: canReorder ? _toggleCatalogueOrder : null,
+              child: ArchiveIcon.symbol(
+                ArchiveSymbol.catalogueOrder,
+                size: 22,
+                active: _catalogueReversed,
+                animate: !_reduceMotion,
+                color: canReorder ? null : Theme.of(context).disabledColor,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   void _viewCover() {
     AppHaptics.play(context, HapticCue.action);
@@ -6990,7 +7002,9 @@ class _ReaderPageState extends State<ReaderPage>
         ),
       );
       if (!mounted) return;
-      if (action == ReaderCatalogueAction.returnToReadingPoint) {
+      if (action == ReaderCatalogueAction.openIllustrations) {
+        await _volumeIllustrations();
+      } else if (action == ReaderCatalogueAction.returnToReadingPoint) {
         await _resolveReadingDetour(restore: true);
       } else if (action is int && action != _chapter ||
           action is BookReadingTarget) {
@@ -8908,7 +8922,8 @@ class _ReaderPageState extends State<ReaderPage>
         ReaderVolumeIllustrationsPage(
           novel: _sourceBook,
           chapter: _chapter,
-          repository: widget.repository,
+          loadChapter: (chapter) =>
+              widget.repository.chapterContent(_sourceBook.id, chapter),
           known: {..._preparedContent, _chapter: ?_currentContent},
           reduceMotion: widget.state.reduceMotion,
         ),

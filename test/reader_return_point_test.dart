@@ -259,6 +259,42 @@ void main() {
           );
           await tester.pumpAndSettle();
         }
+        final order = find.byKey(
+          ValueKey(
+            fromDetail ? 'detail-catalogue-order' : 'reader-catalogue-order',
+          ),
+        );
+        await tester.ensureVisible(order);
+        await tester.pumpAndSettle();
+        final orderIcon = find.descendant(
+          of: order,
+          matching: find.byType(ArchiveIcon),
+        );
+        expect(tester.getSize(order).shortestSide, greaterThanOrEqualTo(44));
+        expect(
+          tester.widget<ArchiveIcon>(orderIcon).symbol,
+          ArchiveSymbol.catalogueOrder,
+        );
+        expect(tester.widget<ArchiveIcon>(orderIcon).active, isFalse);
+        expect(find.bySemanticsLabel('目录正序，切换为倒序'), findsOneWidget);
+        expect(
+          tester.getSemantics(order).flagsCollection.isSelected.toBoolOrNull(),
+          isFalse,
+        );
+        await tester.tap(order);
+        await tester.pumpAndSettle();
+        expect(tester.widget<ArchiveIcon>(orderIcon).active, isTrue);
+        expect(find.bySemanticsLabel('目录倒序，切换为正序'), findsOneWidget);
+        expect(
+          tester.getSemantics(order).flagsCollection.isSelected.toBoolOrNull(),
+          isTrue,
+        );
+        expect(state.readerPreferences.catalogueReversed, isTrue);
+        await tester.tap(order);
+        await tester.pumpAndSettle();
+        expect(tester.widget<ArchiveIcon>(orderIcon).active, isFalse);
+        expect(state.readerPreferences.catalogueReversed, isFalse);
+
         final target = find.byKey(
           ValueKey(fromDetail ? 'detail-chapter-1' : 'reader-chapter-1'),
         );
@@ -674,6 +710,14 @@ void main() {
       );
       await tester.tap(find.text('目录'));
       await tester.pumpAndSettle();
+      final orderIcon = tester.widget<ArchiveIcon>(
+        find.descendant(
+          of: find.byKey(const ValueKey('reader-catalogue-order')),
+          matching: find.byType(ArchiveIcon),
+        ),
+      );
+      expect(orderIcon.active, isTrue);
+      expect(orderIcon.animate, isFalse);
       await tester.tap(
         find.byKey(const ValueKey('reader-catalogue-search-toggle')),
       );

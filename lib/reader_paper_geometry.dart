@@ -10,6 +10,7 @@ class ReaderPaperGeometry {
     required this.gap,
     required double progress,
     required double touchY,
+    double tilt = 0,
   }) {
     final turn = progress.clamp(0.0, 1.0);
     final angle = turn * math.pi;
@@ -20,6 +21,7 @@ class ReaderPaperGeometry {
         ? (turn == 0 ? 1.0 : 0.0)
         : ((math.pi / 2 - hingeAngle) / sweep).clamp(0.0, 1.0);
     final grip = touchY.clamp(0.0, 1.0);
+    final leanAmount = tilt.clamp(-1.0, 1.0);
 
     double normal(double u) => math.cos(hingeAngle + sweep * u);
 
@@ -34,9 +36,17 @@ class ReaderPaperGeometry {
       final midAngle = hingeAngle + halfArc;
       final x = chord * math.cos(midAngle);
       final depth = chord * math.sin(midAngle);
-      final lean = 1 + .25 * lift * (grip - .5) * (v - .5);
       final scale = 1 + .16 * lift * depth / (size.width + gap);
-      return Offset(x * lean, size.height * (grip + (v - grip) * scale));
+      final row = grip + (v - grip) * scale;
+      // Shear within each row while fixing the binding and the flat endpoints.
+      // The mapping stays monotonic in x, so the fold still separates the
+      // front and back everywhere along its height.
+      final relativeX = x / size.width;
+      final heightFromCenter = (row - .5).clamp(-.5, .5);
+      final lean =
+          1 +
+          1.6 * lift * leanAmount * heightFromCenter * (1 - relativeX.abs());
+      return Offset(x * lean, size.height * row);
     }
 
     front = ReaderPaperMesh._(size, 0, fold, project, normal);
