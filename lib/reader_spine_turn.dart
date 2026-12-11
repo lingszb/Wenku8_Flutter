@@ -260,7 +260,6 @@ class ReaderPaperPainter extends SnapshotPainter {
       _paintFace(
         canvas,
         geometry.front,
-        geometry.frontInk,
         image,
         pixelRatio,
         back: false,
@@ -273,7 +272,6 @@ class ReaderPaperPainter extends SnapshotPainter {
       _paintFace(
         canvas,
         geometry.back,
-        geometry.backInk,
         image,
         pixelRatio,
         back: true,
@@ -286,15 +284,15 @@ class ReaderPaperPainter extends SnapshotPainter {
 
   void _paintFace(
     Canvas canvas,
-    ReaderPaperMesh paperMesh,
-    ReaderPaperMesh inkMesh,
+    ReaderPaperMesh mesh,
     ui.Image image,
     double ratio, {
     required bool back,
     required double lift,
     required Size size,
   }) {
-    Int32List colors(ReaderPaperMesh mesh, bool ink) => Int32List.fromList([
+    if (mesh.indices.isEmpty) return;
+    Int32List colors(bool ink) => Int32List.fromList([
       for (final normal in mesh.normals)
         if (ink)
           Color.lerp(
@@ -313,25 +311,25 @@ class ReaderPaperPainter extends SnapshotPainter {
     ]);
     final surface = ui.Vertices.raw(
       ui.VertexMode.triangles,
-      paperMesh.positions,
-      colors: colors(paperMesh, false),
-      indices: paperMesh.indices,
+      mesh.positions,
+      colors: colors(false),
+      indices: mesh.indices,
     );
     canvas.drawVertices(surface, BlendMode.srcOver, Paint());
     surface.dispose();
-    final uv = Float32List(inkMesh.uv.length);
+    final uv = Float32List(mesh.uv.length);
     for (var i = 0; i < uv.length; i += 2) {
-      final u = inkMesh.uv[i];
+      final u = mesh.uv[i];
       final mirror = _back ? config.fromRight : !config.fromRight;
       uv[i] = (mirror ? size.width - u : u) * ratio;
-      uv[i + 1] = inkMesh.uv[i + 1] * ratio;
+      uv[i + 1] = mesh.uv[i + 1] * ratio;
     }
     final ink = ui.Vertices.raw(
       ui.VertexMode.triangles,
-      inkMesh.positions,
+      mesh.positions,
       textureCoordinates: uv,
-      colors: colors(inkMesh, true),
-      indices: inkMesh.indices,
+      colors: colors(true),
+      indices: mesh.indices,
     );
     canvas.drawVertices(
       ink,

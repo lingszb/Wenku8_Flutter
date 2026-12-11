@@ -1470,18 +1470,22 @@ class ShelfPage extends StatefulWidget {
     VoidCallback? search,
   }) => AnimatedBuilder(
     animation: state.navigationChanges,
-    builder: (context, _) => Row(
-      children: [
-        Expanded(
-          child: const ArchiveMasthead(title: '书架', code: 'PERSONAL ARCHIVE'),
-        ),
-        GlassIconButton(
-          icon: CupertinoIcons.clock,
-          label: '阅读历史',
-          onPressed: () => openReadingHistory(context, state, repository),
-        ),
-        if (state.combinedShelf && repository is OfflineNovelRepository)
-          if ((repository as OfflineNovelRepository).local case final local?)
+    builder: (context, _) {
+      final local = state.combinedShelf && repository is OfflineNovelRepository
+          ? (repository as OfflineNovelRepository).local
+          : null;
+      return Row(
+        children: [
+          Expanded(
+            child: const ArchiveMasthead(title: '书架', code: 'PERSONAL ARCHIVE'),
+          ),
+          GlassIconButton(
+            key: const ValueKey('shelf-reading-history'),
+            icon: CupertinoIcons.clock,
+            label: '阅读历史',
+            onPressed: () => openReadingHistory(context, state, repository),
+          ),
+          if (local != null) ...[
             LocalBookImportButton(
               books: local,
               library: state,
@@ -1510,14 +1514,23 @@ class ShelfPage extends StatefulWidget {
                 reduceMotion: state.reduceMotion,
               ),
             ),
-        GlassIconButton(
-          key: const ValueKey('shelf-search-entry'),
-          icon: CupertinoIcons.search,
-          label: '搜索书架',
-          onPressed: onSearch ?? search,
-        ),
-      ],
-    ),
+            GlassIconButton(
+              key: const ValueKey('shelf-manage-local'),
+              icon: CupertinoIcons.checkmark_circle,
+              label: '批量整理本地书',
+              onPressed: () =>
+                  openLocalBookBatch(context, books: local, library: state),
+            ),
+          ],
+          GlassIconButton(
+            key: const ValueKey('shelf-search-entry'),
+            icon: CupertinoIcons.search,
+            label: '搜索书架',
+            onPressed: onSearch ?? search,
+          ),
+        ],
+      );
+    },
   );
 
   @override
@@ -1948,28 +1961,10 @@ class _ShelfPageState extends State<ShelfPage>
       final previewRows = state.shelfViewMode.hasShelf ? 2 : 0;
       return GlassHeaderLayout(
         showHeader: widget.showHeader,
-        header: widget.onSearch != null || state.combinedShelf
-            ? widget.buildHeader(
-                context,
-                search: () =>
-                    setState(() => _standaloneSearch = !_standaloneSearch),
-              )
-            : Row(
-                children: [
-                  const Expanded(
-                    child: ArchiveMasthead(
-                      title: '书架',
-                      code: 'PERSONAL ARCHIVE',
-                    ),
-                  ),
-                  GlassIconButton(
-                    icon: CupertinoIcons.search,
-                    label: '搜索书架',
-                    onPressed: () =>
-                        setState(() => _standaloneSearch = !_standaloneSearch),
-                  ),
-                ],
-              ),
+        header: widget.buildHeader(
+          context,
+          search: () => setState(() => _standaloneSearch = !_standaloneSearch),
+        ),
         body: CompactMainPageControls(
           enabled: widget.compactMainPageControls,
           child: cacheLoading
@@ -2409,18 +2404,6 @@ class _ShelfPageState extends State<ShelfPage>
           onReading: (v) => save(filter: v),
           onSource: (v) => save(source: v),
           onSort: (v) => save(sort: v),
-          footer:
-              state.combinedShelf && _offline?.local?.books.isNotEmpty == true
-              ? GlassTextButton(
-                  key: const ValueKey('shelf-manage-local'),
-                  onPressed: () => openLocalBookBatch(
-                    context,
-                    books: _offline!.local!,
-                    library: state,
-                  ),
-                  child: const AppText('批量整理本地书'),
-                )
-              : null,
         );
       },
     ),
