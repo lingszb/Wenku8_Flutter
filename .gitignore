@@ -101,6 +101,7 @@ fabric.properties
 # Local QA captures, personal device logs and internal development notes
 .DS_Store
 /.local-notes/
+/assets/icon-playground/
 /flutter_screenshots/
 /sites/
 /FLUTTER_MIGRATION.md
