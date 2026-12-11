@@ -160,43 +160,65 @@ class BookCollectionViewOptions extends StatelessWidget {
                   ),
                   const SizedBox(height: 14),
                 ],
-                _ShelfCountSetting(
-                  key: const ValueKey('shelf-minimum-books'),
-                  label: '显示所需最少本数',
-                  value: shelfPreferences.minimumBooks,
-                  onChanged: (value) => onShelfPreferencesChanged!(
-                    shelfPreferences.copyWith(minimumBooks: value),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                _ShelfCountSetting(
-                  key: const ValueKey('shelf-maximum-books'),
-                  label: '最多展示本数',
-                  value: shelfPreferences.maximumBooks,
-                  onChanged: (value) => onShelfPreferencesChanged!(
-                    shelfPreferences.copyWith(maximumBooks: value),
-                  ),
-                ),
-                const SizedBox(height: 8),
                 _ShelfToggle(
-                  key: const ValueKey('shelf-repeat-fill'),
-                  label: '重复填充',
-                  value: shelfPreferences.repeatFill,
+                  key: const ValueKey('shelf-use-available-count'),
+                  label: '按本地书籍数显示',
+                  value: shelfPreferences.useAvailableCount,
                   onChanged: (value) => onShelfPreferencesChanged!(
-                    shelfPreferences.copyWith(repeatFill: value),
+                    shelfPreferences.copyWith(useAvailableCount: value),
                   ),
                 ),
                 const SizedBox(height: 8),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: AppText(
-                    '关闭重复填充时，每本书只展示一次。展示本数不限制藏书数量。',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                if (shelfPreferences.useAvailableCount)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: AppText(
+                      '每本符合当前书架筛选的书展示一次，导入或移除后自动更新。',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  )
+                else ...[
+                  _ShelfCountSetting(
+                    key: const ValueKey('shelf-minimum-books'),
+                    label: '显示所需最少本数',
+                    value: shelfPreferences.minimumBooks,
+                    onChanged: (value) => onShelfPreferencesChanged!(
+                      shelfPreferences.copyWith(minimumBooks: value),
                     ),
                   ),
-                ),
+                  const SizedBox(height: 8),
+                  _ShelfCountSetting(
+                    key: const ValueKey('shelf-maximum-books'),
+                    label: '最多展示本数',
+                    value: shelfPreferences.maximumBooks,
+                    onChanged: (value) => onShelfPreferencesChanged!(
+                      shelfPreferences.copyWith(maximumBooks: value),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _ShelfToggle(
+                    key: const ValueKey('shelf-repeat-fill'),
+                    label: '重复填充',
+                    value: shelfPreferences.repeatFill,
+                    onChanged: (value) => onShelfPreferencesChanged!(
+                      shelfPreferences.copyWith(repeatFill: value),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: AppText(
+                      '关闭重复填充时，每本书只展示一次。展示本数不限制藏书数量。',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

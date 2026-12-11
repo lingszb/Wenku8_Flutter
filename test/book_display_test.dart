@@ -8,6 +8,7 @@ import 'package:wenku8_flutter/archive_wave.dart';
 import 'package:wenku8_flutter/book_collection_mode.dart';
 import 'package:wenku8_flutter/book_collection_view_options.dart';
 import 'package:wenku8_flutter/book_grid_density.dart';
+import 'package:wenku8_flutter/book_shelf_preferences.dart';
 import 'package:wenku8_flutter/catalog.dart';
 import 'package:wenku8_flutter/library_state.dart';
 import 'package:wenku8_flutter/local_library_preferences.dart';
@@ -28,6 +29,81 @@ const book = Novel(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('adaptive shelf counts keep legacy custom settings', () {
+    final custom = BookShelfPreferences.parseOrDefault({
+      'minimumBooks': 3,
+      'maximumBooks': 10,
+      'repeatFill': true,
+    });
+    expect(custom.useAvailableCount, isFalse);
+    expect(custom.featuredCount(2), 0);
+    expect(custom.featuredCount(125), 10);
+
+    final adaptive = custom.copyWith(useAvailableCount: true);
+    expect(adaptive.featuredCount(0), 0);
+    expect(adaptive.featuredCount(1), 1);
+    expect(adaptive.featuredCount(125), 125);
+    expect(adaptive.shouldRepeatFill, isFalse);
+    expect(BookShelfPreferences.tryParse(adaptive.record), adaptive);
+    expect(adaptive.copyWith(useAvailableCount: false), custom);
+  });
+
+  testWidgets(
+    'large finite shelves mount a bounded window and reach the last book',
+    (tester) async {
+      final books = List.generate(
+        500,
+        (i) => Novel(
+          id: i + 1,
+          title: 'Shelf book ${i + 1}',
+          author: '',
+          genre: '',
+          summary: '',
+          colors: const [Colors.blue, Colors.grey],
+          chapters: const [],
+        ),
+      );
+      int? opened;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ArchiveFileCarousel(
+              books: books,
+              repeatFill: false,
+              reduceMotion: true,
+              onOpen: (book, _) => opened = book.id,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scrollable = find.byKey(const ValueKey('archive-file-carousel'));
+      final position = tester.state<ScrollableState>(scrollable).position;
+      final scene = tester.renderObject<ArchiveShelfSceneRender>(
+        find.byElementPredicate(
+          (element) =>
+              element is RenderObjectElement &&
+              element.renderObject is ArchiveShelfSceneRender,
+        ),
+      );
+      expect(scene.debugPoolCount, lessThan(books.length ~/ 4));
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+
+      expect(scene.debugFocus, 499);
+      expect(scene.debugPoolCount, lessThan(books.length ~/ 4));
+      final caption = find.byKey(const ValueKey('archive-shelf-open'));
+      expect(
+        find.descendant(of: caption, matching: find.text('Shelf book 500')),
+        findsOneWidget,
+      );
+      await tester.tap(caption);
+      expect(opened, 500);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   test(
     'legacy display defaults and independent preferences survive reload',

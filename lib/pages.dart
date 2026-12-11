@@ -1763,7 +1763,7 @@ class _ShelfPageState extends State<ShelfPage>
       entry: ReadingEntry.shelf,
       reduceMotion: state.reduceMotion,
       animateEntrance: true,
-      repeatFill: state.shelfPreferences.repeatFill,
+      repeatFill: state.shelfPreferences.shouldRepeatFill,
       sourceLabel: state.combinedShelf
           ? (book) => bookshelfSource(book.id, _offline)
           : null,

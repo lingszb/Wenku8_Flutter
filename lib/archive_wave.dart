@@ -63,6 +63,8 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   ScrollController? _scroll;
   late final _WavePose _pose;
   late final ValueNotifier<int> _active;
+  late final ValueNotifier<int> _window;
+  static const _windowStride = 8;
   int? _targetIndex;
   int _command = 0;
   bool _reduced = false;
@@ -95,6 +97,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     );
     _entrance.addListener(_pose.inkChanged);
     _active = ValueNotifier(initialIndex);
+    _window = ValueNotifier(initialIndex ~/ _windowStride);
   }
 
   @override
@@ -135,6 +138,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       _pose.move(_pose.logicalFocus);
     }
     _active.value = _pose.logicalFocus.round();
+    _window.value = _active.value ~/ _windowStride;
     if (widget.reduceMotion) _finishEntrance();
   }
 
@@ -144,6 +148,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     final lane = _pose.logicalFocus.round();
     if (_active.value != lane) {
       _active.value = lane;
+      _window.value = lane ~/ _windowStride;
     }
     if (!_hapticGesture || widget.books.length < 2) return;
     // 0.4.6's click belonged to the approaching book centre, not to the
@@ -223,6 +228,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     _entrance.dispose();
     _pose.dispose();
     _active.dispose();
+    _window.dispose();
     super.dispose();
   }
 
@@ -304,25 +310,45 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                       physics: widget.books.length == 1
                           ? const NeverScrollableScrollPhysics()
                           : _ArchiveSnapPhysics(pose: _pose),
-                      viewportBuilder: (context, offset) => _ShelfRow(
-                        offset: offset,
-                        pose: _pose,
-                        spine: spine,
-                        cover: cover,
-                        height: height,
-                        dark: dark,
-                        children: [
-                          for (var i = 0; i < _pose.poolCount; i++)
-                            _volume(
-                              context,
-                              widget.books[_pose.bookIndex(i)],
-                              i,
-                              spine,
-                              cover,
-                              height,
-                            ),
-                        ],
-                      ),
+                      viewportBuilder: (context, offset) =>
+                          ValueListenableBuilder<int>(
+                            valueListenable: _window,
+                            builder: (context, window, _) {
+                              // Finite shelves can contain the whole library.
+                              // Keep complete scroll bounds but only mount the
+                              // neighboring lanes, with one stride of overscan.
+                              final anchor = window * _windowStride;
+                              final first = _pose.repeatFill
+                                  ? 0
+                                  : math.max(0, anchor - _pose.edgeSlots);
+                              final end = _pose.repeatFill
+                                  ? _pose.poolCount
+                                  : math.min(
+                                      _pose.count,
+                                      anchor + _windowStride + _pose.edgeSlots,
+                                    );
+                              return _ShelfRow(
+                                offset: offset,
+                                pose: _pose,
+                                firstSlot: first,
+                                spine: spine,
+                                cover: cover,
+                                height: height,
+                                dark: dark,
+                                children: [
+                                  for (var i = first; i < end; i++)
+                                    _volume(
+                                      context,
+                                      widget.books[_pose.bookIndex(i)],
+                                      i,
+                                      spine,
+                                      cover,
+                                      height,
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
                     ),
                   ),
                 ),
@@ -1352,6 +1378,7 @@ class _ShelfRow extends MultiChildRenderObjectWidget {
   const _ShelfRow({
     required this.offset,
     required this.pose,
+    required this.firstSlot,
     required this.spine,
     required this.cover,
     required this.height,
@@ -1360,16 +1387,26 @@ class _ShelfRow extends MultiChildRenderObjectWidget {
   });
   final ViewportOffset offset;
   final _WavePose pose;
+  final int firstSlot;
   final double spine, cover, height;
   final bool dark;
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      ArchiveShelfSceneRender._(offset, pose, spine, cover, height, dark);
+      ArchiveShelfSceneRender._(
+        offset,
+        pose,
+        firstSlot,
+        spine,
+        cover,
+        height,
+        dark,
+      );
   @override
   void updateRenderObject(
     BuildContext context,
     ArchiveShelfSceneRender renderObject,
-  ) => renderObject._update(offset, pose, spine, cover, height, dark);
+  ) =>
+      renderObject._update(offset, pose, firstSlot, spine, cover, height, dark);
 }
 
 class _ShelfParentData extends ContainerBoxParentData<RenderBox> {}
@@ -1382,6 +1419,7 @@ class ArchiveShelfSceneRender extends RenderBox
   ArchiveShelfSceneRender._(
     this._scrollOffset,
     this._pose,
+    this._firstSlot,
     this._spine,
     this._cover,
     this._height,
@@ -1389,10 +1427,11 @@ class ArchiveShelfSceneRender extends RenderBox
   );
   ViewportOffset _scrollOffset;
   _WavePose _pose;
+  int _firstSlot;
   double _spine, _cover, _height;
   bool _dark;
   final _boxes = <RenderBox>[];
-  final _x = <double>[];
+  double _laneOrigin = 0;
   final _clipLayer = LayerHandle<ClipRectLayer>();
   int debugLayoutCount = 0;
 
@@ -1408,8 +1447,8 @@ class ArchiveShelfSceneRender extends RenderBox
   int _visibleRevision = -1;
   List<int> _visibleSlots = const [];
   double get debugFocus => _pose.logicalFocus;
-  int get debugCentreSlot => _pose.focus.round();
-  int get debugPoolCount => _pose.poolCount;
+  int get debugCentreSlot => _pose.focus.round() - _firstSlot;
+  int get debugPoolCount => _boxes.length;
   double get debugPitch => _pose.pitch;
   List<int> get debugPaintOrder => _visible;
   @override
@@ -1440,8 +1479,14 @@ class ArchiveShelfSceneRender extends RenderBox
   }
 
   Rect get _viewport => Offset.zero & size;
-  Offset _offset(int i) =>
-      Offset(_x[i] - _pose.focus * _pose.pitch, _pose.railY(i));
+  Offset _offset(int i) {
+    final slot = _firstSlot + i;
+    return Offset(
+      _laneOrigin + (slot - _pose.focus) * _pose.pitch,
+      _pose.railY(slot),
+    );
+  }
+
   List<int> get _visible {
     if (_visibleRevision == _pose.revision) return _visibleSlots;
     _visibleRevision = _pose.revision;
@@ -1462,6 +1507,7 @@ class ArchiveShelfSceneRender extends RenderBox
   void _update(
     ViewportOffset offset,
     _WavePose pose,
+    int firstSlot,
     double spine,
     double cover,
     double height,
@@ -1470,6 +1516,7 @@ class ArchiveShelfSceneRender extends RenderBox
     final geometryChanged =
         _scrollOffset != offset ||
         _pose != pose ||
+        _firstSlot != firstSlot ||
         _spine != spine ||
         _cover != cover ||
         _height != height;
@@ -1481,6 +1528,7 @@ class ArchiveShelfSceneRender extends RenderBox
       _pose = pose;
       if (attached) _pose.addListener(_changed);
     }
+    _firstSlot = firstSlot;
     _spine = spine;
     _cover = cover;
     _height = height;
@@ -1535,15 +1583,13 @@ class ArchiveShelfSceneRender extends RenderBox
     }
     _pose.move(_scrollOffset.pixels / _pose.pitch, notify: false);
     _boxes.clear();
-    _x.clear();
-    final start =
+    _laneOrigin =
         _pose.viewport / 2 -
         _WavePose.footprint(_spine, _cover) / 2 +
         _WavePose.pullDistance(_cover) * _WavePose.depthX;
     var child = firstChild;
     while (child != null) {
       child.layout(BoxConstraints.tight(Size(_spine + _cover, size.height)));
-      _x.add(start + _boxes.length * _pose.pitch);
       _boxes.add(child);
       child = childAfter(child);
     }

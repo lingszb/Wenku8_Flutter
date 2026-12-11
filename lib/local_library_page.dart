@@ -1190,7 +1190,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                                     )
                                     .toList(),
                                 repeatFill:
-                                    organization.shelfPreferences.repeatFill,
+                                    organization.shelfPreferences.shouldRepeatFill,
                                 library: widget.state,
                                 showProgressBar: organization.showProgressBar,
                                 seriesLabel: _seriesLabel,
