@@ -363,6 +363,17 @@ _Art _foldDrawing(
           y + 1.6,
         ], close: true);
       }
+    case ArchiveSymbol.volumeIllustrations:
+      a.path(
+        (s) => s
+            .m(7.1 + .8 * r, 3.5 - q)
+            .l(20.8 + .6 * r, 3.5 - q)
+            .l(20.8 + .6 * r, 16.7),
+        width: 1.3,
+      );
+      a.card(3.2, 6.3, 14.7, 14.3, fold: 2.8 + .65 * p, shade: .08);
+      a.circle(7.3, 10.3 - .6 * q, 1.05, fill: true);
+      a.poly([3.8, 17.8, 8.3, 13.7 - p, 11, 16, 13.8, 12.8 - r, 17.3, 17.8]);
     case ArchiveSymbol.image:
       a.card(3.3, 4, 17.4, 16.2, fold: 3.1 + p, shade: .08);
       a.circle(8, 8.9 - 1.7 * q, 1.35, fill: true);
@@ -679,6 +690,39 @@ _Art _foldDrawing(
           a.path((s) => s.m(12, 12 - length).l(12, 12 + length), width: 1.13);
         }
       });
+    case ArchiveSymbol.catalogueOrder:
+      final foldY = 7.6 - .8 * p;
+      a.path(
+        (s) => s
+            .m(13.1, 20)
+            .l(4.2, 20)
+            .l(4.2, 4)
+            .l(10.8, 4)
+            .l(14.4, foldY)
+            .l(14.4, 14.9)
+            .m(10.8, 4)
+            .l(10.8, foldY)
+            .l(14.4, foldY),
+      );
+      a.path(
+        (s) => s.m(7.1, 9.7).l(9.4 + 2.2 * active + .6 * p, 9.7),
+        width: .8,
+      );
+      a.path((s) => s.m(7.1, 13.1).l(10.5 + .6 * q, 13.1), width: .8);
+      a.path(
+        (s) => s.m(7.1, 16.5).l(11.6 - 2.2 * active + .6 * r, 16.5),
+        width: .8,
+      );
+      a.transform(
+        x: 19.4,
+        y: 13 + .5 * q,
+        angle: math.pi * active + .14 * p * (1 - 2 * active),
+        pivot: Offset.zero,
+        draw: () {
+          a.line(0, -4.2, 0, 4.2);
+          a.poly([-2.5, 1.7, 0, 4.2, 2.5, 1.7]);
+        },
+      );
     case ArchiveSymbol.check:
       a.poly([4.4, 12.5, 9.4, 17.4 + .7 * q, 20.2, 6.3 - 1.2 * p]);
       a.mark(18.9, 5.8 - p, 1.2, angle: .785);

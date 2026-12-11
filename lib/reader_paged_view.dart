@@ -387,6 +387,8 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
   final _adjacentLayouts = <int, _AdjacentLayout>{};
   final _adjacentRequests = <int, Object>{};
   late final _paperClock = ReaderPaperClock(_turn);
+  int? _paperPointer;
+  Offset _paperDragStart = Offset.zero;
   late final _arrival =
       AnimationController(vsync: this, duration: NovelMotion.enter, value: 1)
         ..addStatusListener((status) {
@@ -803,7 +805,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
   void _animateSpread(int spread) {
     final pager = _pager!;
     final current = (pager.page ?? 0) - _edgeSlots;
-    if (_swipeOrigin == null) _paperClock.touchY = .5;
+    if (_swipeOrigin == null) _paperClock.setGesture(touchY: .5);
     setState(() {
       _swipeOrigin ??= current.round();
       _programmaticTurn = true;
@@ -1946,10 +1948,19 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         child: Listener(
           key: const ValueKey('reader-page-pointer-listener'),
           onPointerDown: (event) {
-            if (!mounted) return;
-            _paperClock.touchY = event.localPosition.dy / _frameSize.height;
+            if (!mounted ||
+                _effect != ReaderPageEffect.paper ||
+                _paperPointer != null) {
+              return;
+            }
+            _paperPointer = event.pointer;
+            _paperDragStart = event.localPosition;
           },
-          onPointerCancel: (_) {
+          onPointerUp: (event) {
+            if (_paperPointer == event.pointer) _paperPointer = null;
+          },
+          onPointerCancel: (event) {
+            if (_paperPointer == event.pointer) _paperPointer = null;
             // A cancelled pointer may still snap its rail to a safe page, but
             // it is not an accepted release and must not acknowledge a turn.
             _swipeCancelled = true;
@@ -1957,10 +1968,20 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
           onPointerMove: (event) {
             // A pointer keeps its original hit-test path until up or
             // cancel, even if navigation has already disposed this page.
-            if (!mounted) return;
-            if (_effect == ReaderPageEffect.paper && _swipeOrigin != null) {
-              _paperClock.touchY = event.localPosition.dy / _frameSize.height;
+            if (!mounted ||
+                _paperPointer != event.pointer ||
+                _effect != ReaderPageEffect.paper ||
+                _swipeOrigin == null ||
+                _frameSize.isEmpty) {
+              return;
             }
+            final drag = event.localPosition - _paperDragStart;
+            _paperClock.setGesture(
+              touchY: _paperDragStart.dy / _frameSize.height,
+              // Upward motion pulls the top edge further toward the binding
+              // in either reading direction. Avoid amplifying near-zero dx.
+              tilt: -drag.dy / Offset(drag.dx.abs() + 24, drag.dy).distance,
+            );
           },
           child: PageView.builder(
             key: GlobalObjectKey(pagination),

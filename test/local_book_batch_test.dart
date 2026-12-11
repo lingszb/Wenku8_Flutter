@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wenku8_flutter/archive_icons.dart';
 import 'package:wenku8_flutter/book_documents.dart';
 import 'package:wenku8_flutter/catalog.dart';
 import 'package:wenku8_flutter/library_state.dart';
@@ -154,7 +155,13 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('local-import-book')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('local-batch-organizer')));
+    final organizer = find.byKey(const ValueKey('local-batch-organizer'));
+    final icon = tester.widget<ArchiveIcon>(
+      find.descendant(of: organizer, matching: find.byType(ArchiveIcon)),
+    );
+    expect(ArchiveIconSymbols.resolve(icon.icon), ArchiveSymbol.wand);
+    expect(icon.animate, isTrue);
+    await tester.tap(organizer);
     await tester.pumpAndSettle();
     expect(find.byType(LocalBookBatchPage), findsOneWidget);
     expect(find.text('推荐合并'), findsOneWidget);

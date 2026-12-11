@@ -20,8 +20,10 @@ import 'package:wenku8_flutter/pages.dart';
 import 'package:wenku8_flutter/local_book_media.dart';
 import 'package:wenku8_flutter/reader_illustrations.dart';
 import 'package:wenku8_flutter/reader_paged_view.dart';
+import 'package:wenku8_flutter/reader_paper_geometry.dart';
 import 'package:wenku8_flutter/reader_preferences.dart';
 import 'package:wenku8_flutter/reader_selection.dart';
+import 'package:wenku8_flutter/reader_spine_turn.dart';
 import 'package:wenku8_flutter/reader_tools.dart';
 
 class _DelayedRepository extends DemoNovelRepository {
@@ -129,6 +131,186 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
     expect(repository.directoryRequests, 1);
+  }
+
+  void expectPaperGeometry() {
+    const size = Size(360, 740);
+    ReaderPaperGeometry geometry(double progress, double tilt) =>
+        ReaderPaperGeometry(
+          size: size,
+          gap: 0,
+          progress: progress,
+          touchY: .5,
+          tilt: tilt,
+        );
+    final neutral = geometry(.45, 0);
+    final up = geometry(.45, .8);
+    final down = geometry(.45, -.8);
+    // Both faces share precisely the same fold vertices.
+    expect(
+      up.front.positions.sublist(up.front.positions.length - 4),
+      up.back.positions.sublist(0, 4),
+    );
+    double exposure(ReaderPaperGeometry sheet, double y) {
+      final slice = Path()..addRect(Rect.fromLTWH(0, y, size.width, 1));
+      return size.width -
+          Path.combine(
+            PathOperation.intersect,
+            sheet.sheet,
+            slice,
+          ).getBounds().right;
+    }
+
+    expect(exposure(up, 30), greaterThan(exposure(neutral, 30) + 15));
+    expect(exposure(up, 710), lessThan(exposure(neutral, 710) - 15));
+    expect(exposure(up, 30), closeTo(exposure(down, 709), 1));
+    expect(exposure(up, 710), closeTo(exposure(down, 29), 1));
+    expect(
+      exposure(geometry(.45, .001), 30),
+      closeTo(exposure(neutral, 30), .1),
+    );
+    for (final endpoint in [0.0, 1.0]) {
+      final flat = geometry(endpoint, .8);
+      expect(flat.lift, 0);
+      expect(flat.sheet.getBounds(), geometry(endpoint, 0).sheet.getBounds());
+    }
+  }
+
+  for (final (mode, width, reduced) in [
+    (ReaderMode.paged, 400.0, false),
+    (ReaderMode.vertical, 400.0, false),
+    (ReaderMode.paged, 900.0, false),
+    (ReaderMode.paged, 400.0, true),
+  ]) {
+    testWidgets(
+      'paper drag angle and settling in ${mode.name}, width=$width, reduced=$reduced',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 800);
+        if (mode == ReaderMode.paged && width == 400 && !reduced) {
+          expectPaperGeometry();
+        }
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await open(tester, mode: mode, reduced: reduced);
+        await state.setReaderPreferences(
+          state
+              .readerPreferencesFor(book.id)
+              .copyWith(pageEffect: ReaderPageEffect.paper),
+          persist: false,
+        );
+        repository.directory.complete(book.chapters.take(1).toList());
+        await tester.pumpAndSettle();
+        repository.text.complete(
+          List.generate(
+            80,
+            (i) => '第$i段正文。紙張翻動時，下一頁的文字位置保持穩定。' * 5,
+          ).join('\n\n'),
+        );
+        await tester.pumpAndSettle();
+
+        final listener = find.byKey(
+          const ValueKey('reader-page-pointer-listener'),
+        );
+        final pager = tester
+            .widget<PageView>(
+              find.descendant(of: listener, matching: find.byType(PageView)),
+            )
+            .controller!;
+        final startPage = pager.page!;
+        final viewport = tester.getRect(listener);
+        final center = viewport.center;
+        final forward = mode == ReaderMode.vertical ? 1.0 : -1.0;
+        final active = find.byWidgetPredicate(
+          (widget) => widget is ReaderSpineTurn && widget.active,
+        );
+        final first = await tester.startGesture(center);
+        await first.moveBy(Offset(forward * 50, 0));
+        await first.moveBy(Offset(forward * (width * .36 - 50), 0));
+        await tester.pump();
+        if (reduced) {
+          expect(active, findsNothing);
+          await first.cancel();
+          await tester.pumpAndSettle();
+          return;
+        }
+        final incoming = find.byWidgetPredicate(
+          (widget) =>
+              widget is ReaderSpineTurn &&
+              widget.active &&
+              widget.incoming &&
+              (widget.single || widget.left != widget.fromRight),
+        );
+        expect(incoming, findsOneWidget);
+        final leaf = tester.widget<ReaderSpineTurn>(incoming);
+        expect(leaf.fromRight, forward < 0);
+        expect(leaf.single, width == 400);
+        final bounds = tester.getRect(incoming);
+        final body = find.descendant(
+          of: incoming,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is KeyedSubtree &&
+                widget.key is ValueKey<String> &&
+                (widget.key as ValueKey<String>).value.startsWith(
+                  'reader-retained-leaf-',
+                ),
+          ),
+        );
+        final textBounds = tester.getRect(body);
+        final progress = leaf.animation.value;
+        double exposureAt(double y) {
+          final sheet = leaf.clock!.geometry(bounds.size, leaf.gap).sheet;
+          final row = Path()..addRect(Rect.fromLTWH(0, y, bounds.width, 1));
+          return bounds.width -
+              Path.combine(
+                PathOperation.intersect,
+                sheet,
+                row,
+              ).getBounds().right;
+        }
+
+        await first.moveBy(const Offset(0, -110));
+        await tester.pump();
+        final top = exposureAt(40);
+        final bottom = exposureAt(bounds.height - 41);
+        expect(top, greaterThan(bottom + 15));
+        await first.moveBy(const Offset(0, 220));
+        await tester.pump();
+        expect(exposureAt(40), lessThan(exposureAt(bounds.height - 41) - 15));
+        expect(leaf.animation.value, progress);
+        expect(tester.getRect(body), textBounds);
+        await first.moveBy(Offset(-forward * (width * .36 - 20), 0));
+        await tester.pump(const Duration(milliseconds: 100));
+        await first.up();
+        await tester.pumpAndSettle();
+        expect(active, findsNothing);
+        expect(pager.page, closeTo(startPage, .0001));
+
+        final next = await tester.startGesture(
+          center.translate(-forward * width * .25, 0),
+        );
+        await next.moveBy(Offset(forward * 50, 0));
+        await next.moveBy(Offset(forward * (width * .75 - 50), -90));
+        await tester.pump();
+        await next.up();
+        await tester.pumpAndSettle();
+        expect(active, findsNothing);
+        expect(pager.page, closeTo(startPage + 1, .0001));
+        final previous = await tester.startGesture(
+          center.translate(forward * width * .25, 0),
+        );
+        await previous.moveBy(Offset(-forward * 50, 0));
+        await previous.moveBy(Offset(-forward * (width * .75 - 50), -90));
+        await tester.pump();
+        expect(tester.widget<ReaderSpineTurn>(incoming).fromRight, forward > 0);
+        await previous.up();
+        await tester.pumpAndSettle();
+        expect(active, findsNothing);
+        expect(pager.page, closeTo(startPage, .0001));
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 
   for (final effect in [ReaderPageEffect.none, ReaderPageEffect.paper]) {

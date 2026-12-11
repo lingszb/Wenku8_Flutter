@@ -2121,6 +2121,7 @@ class _LocalLibrarySnapshot {
     this.series,
     this.seriesError, {
     this.covers = const {},
+    this.pinnedCovers = const {},
     this.coverError,
     this.epubLayouts = const {},
     this.epubLayoutError,
@@ -2130,6 +2131,7 @@ class _LocalLibrarySnapshot {
   final Map<int, LocalBookSeries> series;
   final String? seriesError;
   final Map<int, String> covers;
+  final Set<int> pinnedCovers;
   final String? coverError;
   final Map<int, bool> epubLayouts;
   final String? epubLayoutError;
@@ -2196,8 +2198,11 @@ Future<_LocalLibrarySnapshot> _loadLocalLibrary(String path) async {
   String? coverError;
   try {
     covers = await _loadLocalCovers(path);
+    covers = await _normalizeLegacyCovers(path, covers, series.keys);
   } catch (_) {
-    coverError = '自定义封面记录读取失败，原书封面与正文仍保留';
+    coverError = covers.isEmpty
+        ? '自定义封面记录读取失败，原书封面与正文仍保留'
+        : '自定义封面兼容记录更新失败，原有封面仍保留';
   }
   var epubLayouts = <int, bool>{};
   String? epubLayoutError;
@@ -2232,6 +2237,7 @@ Future<_LocalLibrarySnapshot> _loadLocalLibrary(String path) async {
     series,
     seriesError,
     covers: covers,
+    pinnedCovers: await _readPinnedCovers(path, covers, series.keys),
     coverError: coverError,
     epubLayouts: epubLayouts,
     epubLayoutError: epubLayoutError,
@@ -2253,7 +2259,9 @@ Future<Map<int, String>> _loadLocalCovers(String path) async {
         id < localBookIdStart ||
         id > 0x7fffffff ||
         entry.value is! String ||
-        !RegExp(r'^cover-custom-[0-9]+\.png$').hasMatch(entry.value)) {
+        !RegExp(
+          r'^cover-(custom|illustration)-[0-9]+\.png$',
+        ).hasMatch(entry.value)) {
       throw const FormatException('封面记录有误');
     }
     if (await File('$path/$id/${entry.value}').exists()) {
@@ -2261,6 +2269,113 @@ Future<Map<int, String>> _loadLocalCovers(String path) async {
     }
   }
   return records;
+}
+
+Future<void> _storeCoverIndex(String path, Map<int, String> covers) async {
+  final next = File('$path/covers.json.next');
+  try {
+    await next.writeAsString(
+      jsonEncode({for (final e in covers.entries) '${e.key}': e.value}),
+      flush: true,
+    );
+    await next.rename('$path/covers.json');
+  } finally {
+    if (await next.exists()) await next.delete();
+  }
+}
+
+Future<Map<int, String>> _normalizeLegacyCovers(
+  String path,
+  Map<int, String> covers,
+  Iterable<int> seriesIds,
+) async {
+  final legacy = covers.entries.where(
+    (entry) => entry.value.startsWith('cover-illustration-'),
+  );
+  if (legacy.isEmpty) return covers;
+  final normalized = {...covers};
+  final created = <File>[];
+  try {
+    for (final entry in legacy) {
+      final source = File('$path/${entry.key}/${entry.value}');
+      if (await source.length() > 16 * 1024 * 1024) {
+        throw const FormatException('封面文件过大');
+      }
+      final name = 'cover-custom-${DateTime.now().microsecondsSinceEpoch}.png';
+      final file = File('$path/${entry.key}/$name');
+      await file.create(exclusive: true);
+      created.add(file);
+      final bytes = await source.readAsBytes();
+      await file.writeAsBytes(
+        seriesIds.contains(entry.key) ? _markPinnedCover(bytes) : bytes,
+        flush: true,
+      );
+      normalized[entry.key] = name;
+    }
+    await _storeCoverIndex(path, normalized);
+    // Keep the old preview files so a saved copy of its index still resolves.
+    return normalized;
+  } catch (_) {
+    for (final file in created) {
+      if (await file.exists()) await file.delete();
+    }
+    rethrow;
+  }
+}
+
+// A private, ancillary PNG chunk preserves the cover choice when the image is
+// moved between devices. Old versions can still read both the index and PNG.
+const _pinnedCoverChunk = [0, 0, 0, 0, 119, 101, 78, 107, 45, 42, 148, 169];
+const _pngEndChunkLength = 12;
+
+Uint8List _markPinnedCover(Uint8List png) {
+  final end = png.length - _pngEndChunkLength;
+  if (end < 8 ||
+      String.fromCharCodes(png.sublist(end + 4, end + 8)) != 'IEND') {
+    throw const FormatException('封面图片数据不完整');
+  }
+  return (BytesBuilder(copy: false)
+        ..add(Uint8List.sublistView(png, 0, end))
+        ..add(_pinnedCoverChunk)
+        ..add(Uint8List.sublistView(png, end)))
+      .takeBytes();
+}
+
+Future<Set<int>> _readPinnedCovers(
+  String path,
+  Map<int, String> covers,
+  Iterable<int> seriesIds,
+) async {
+  final pinned = <int>{};
+  for (final id in seriesIds) {
+    final name = covers[id];
+    if (name == null) continue;
+    if (name.startsWith('cover-illustration-')) {
+      pinned.add(id);
+      continue;
+    }
+    try {
+      final file = await File('$path/$id/$name').open();
+      try {
+        final offset =
+            await file.length() - _pngEndChunkLength - _pinnedCoverChunk.length;
+        if (offset >= 8) {
+          await file.setPosition(offset);
+          if (listEquals(
+            await file.read(_pinnedCoverChunk.length),
+            _pinnedCoverChunk,
+          )) {
+            pinned.add(id);
+          }
+        }
+      } finally {
+        await file.close();
+      }
+    } on FileSystemException {
+      // A missing or unreadable image must not affect other cover records.
+    }
+  }
+  return pinned;
 }
 
 /// Durable originals are separate from disposable network caches.
@@ -2285,6 +2400,7 @@ class LocalBookStore extends ChangeNotifier
   final Map<int, Map<int, ({int bookId, int chapterId})>> _seriesChapters = {};
   final Map<int, String?> _seriesCovers = {};
   final Map<int, String> _coverOverrides = {};
+  Set<int> _pinnedCovers = {};
   final Map<int, ({Novel source, String url, Novel result})> _coveredBooks = {};
 
   /// The confirmed chapter ID is supplied by the reading-state owner.
@@ -2497,15 +2613,16 @@ class LocalBookStore extends ChangeNotifier
   Novel _withCover(Novel source) {
     final name = _coverOverrides[source.id];
     String? url;
-    if (_seriesBooks.containsKey(source.id)) {
+    if (_seriesBooks.containsKey(source.id) &&
+        !_pinnedCovers.contains(source.id)) {
       final chapterId = readingCoverChapterId?.call(source.id);
       final originalId = chapterId == null
           ? null
           : _seriesChapters[source.id]?[chapterId]?.bookId;
       if (originalId != null) url = book(originalId)?.coverUrl;
     }
-    // A saved fallback must not pin an actively read omnibus to one volume.
-    // Keep the override untouched for missing/unread volume covers.
+    // Existing cover choices are fallbacks for the current volume. An
+    // illustration chosen as the whole book's cover takes priority.
     url ??= name == null ? null : 'wenku-local://${source.id}/$name';
     if (url == null || url == source.coverUrl) return source;
     final cached = _coveredBooks[source.id];
@@ -2525,19 +2642,22 @@ class LocalBookStore extends ChangeNotifier
   Future<void> _writeCovers(Map<int, String> covers) async {
     if (coverError != null) throw FormatException(coverError!);
     await directory.create(recursive: true);
-    final next = File('${directory.path}/covers.json.next');
-    try {
-      await next.writeAsString(
-        jsonEncode({for (final e in covers.entries) '${e.key}': e.value}),
-        flush: true,
-      );
-      await next.rename('${directory.path}/covers.json');
-    } finally {
-      if (await next.exists()) await next.delete();
+    final normalized = await _normalizeLegacyCovers(
+      directory.path,
+      covers,
+      _series.keys,
+    );
+    if (identical(normalized, covers)) {
+      await _storeCoverIndex(directory.path, normalized);
     }
     _coverOverrides
       ..clear()
-      ..addAll(covers);
+      ..addAll(normalized);
+    _pinnedCovers = await _readPinnedCovers(
+      directory.path,
+      normalized,
+      _series.keys,
+    );
   }
 
   Future<Novel> setCover(int id, String path) async {
@@ -2562,16 +2682,53 @@ class LocalBookStore extends ChangeNotifier
     return _setCoverBytes(id, bytes);
   }
 
-  Future<Novel> _setCoverBytes(int id, Uint8List bytes) async {
+  Future<Novel> setIllustrationCover(int id, String url) async {
+    final source = Uri.tryParse(url);
+    final owner = int.tryParse(source?.host ?? '');
+    if (source == null ||
+        !LocalBookMedia.valid(source) ||
+        !source.path.startsWith('/img-') ||
+        owner == null ||
+        !contains(id) ||
+        (owner != id &&
+            !(_series[id]?.volumes.any((volume) => volume.bookId == owner) ??
+                false))) {
+      throw const FormatException('请选择本书或其分卷中的插图');
+    }
+    final bytes = await preparePersonalImageBytes(
+      await LocalBookMedia.load(url),
+      cover: true,
+    );
+    return _setCoverBytes(id, bytes, illustrationOwner: owner);
+  }
+
+  Future<Novel> _setCoverBytes(
+    int id,
+    Uint8List bytes, {
+    int? illustrationOwner,
+  }) async {
     late Novel result;
     final work = _writes.catchError((Object _) {}).then((_) async {
       if (!contains(id)) throw const FormatException('本地书籍已不存在');
       final old = _coverOverrides[id];
+      if (illustrationOwner != null &&
+          illustrationOwner != id &&
+          !(_series[id]?.volumes.any(
+                (volume) => volume.bookId == illustrationOwner,
+              ) ??
+              false)) {
+        throw const FormatException('插图所属分卷已移除，请重新选择');
+      }
       final name = 'cover-custom-${DateTime.now().microsecondsSinceEpoch}.png';
       final file = File('${directory.path}/$id/$name');
       await file.parent.create(recursive: true);
       try {
-        await file.writeAsBytes(bytes, flush: true);
+        await file.writeAsBytes(
+          illustrationOwner != null && _seriesBooks.containsKey(id)
+              ? _markPinnedCover(bytes)
+              : bytes,
+          flush: true,
+        );
         await _writeCovers({..._coverOverrides, id: name});
       } catch (_) {
         if (await file.exists()) await file.delete();
@@ -2748,7 +2905,13 @@ class LocalBookStore extends ChangeNotifier
     return store;
   }
 
-  Future<void> load() async {
+  Future<void> load() {
+    final work = _writes.catchError((Object _) {}).then((_) => _load());
+    _writes = work;
+    return work;
+  }
+
+  Future<void> _load() async {
     final loaded = await compute(
       _loadLocalLibrary,
       directory.path,
@@ -2806,6 +2969,7 @@ class LocalBookStore extends ChangeNotifier
     _coverOverrides
       ..clear()
       ..addAll(loaded.covers);
+    _pinnedCovers = loaded.pinnedCovers;
     coverError = loaded.coverError;
     await _refreshSeries();
     if (!_disposed) notifyListeners();

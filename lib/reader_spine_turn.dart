@@ -12,10 +12,13 @@ class ReaderPaperClock extends ChangeNotifier {
   }
   final Animation<double> animation;
   double _touchY = .5;
-  set touchY(double value) {
-    final next = value.clamp(0.0, 1.0);
-    if (_touchY == next) return;
-    _touchY = next;
+  double _tilt = 0;
+  void setGesture({required double touchY, double tilt = 0}) {
+    final grip = touchY.clamp(0.0, 1.0);
+    final lean = tilt.clamp(-1.0, 1.0);
+    if (_touchY == grip && _tilt == lean) return;
+    _touchY = grip;
+    _tilt = lean;
     _tick();
   }
 
@@ -33,6 +36,7 @@ class ReaderPaperClock extends ChangeNotifier {
           gap: gap,
           progress: animation.value.clamp(0.0, 1.0),
           touchY: _touchY,
+          tilt: _tilt,
         ));
   @override
   void dispose() {

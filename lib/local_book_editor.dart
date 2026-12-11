@@ -16,9 +16,12 @@ import 'local_book_edit_widgets.dart';
 import 'local_book_tags_editor.dart';
 import 'book_tag_catalog.dart';
 import 'local_book_import_warning.dart';
+import 'reader_volume_illustrations.dart';
 import 'feature_pages.dart' show FeatureEntry, FeatureError, featurePadding;
 
 enum LocalBookEditResult { saved, hidden, deleted, regrouped }
+
+enum _CoverSource { image, illustration, volume }
 
 class LocalBookEditor extends StatefulWidget {
   const LocalBookEditor({
@@ -51,11 +54,11 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
   bool _coverChanged = false;
   Future<void> _chooseCover() async {
     final volumes = widget.books.volumeCoverChoices(widget.book.id);
-    if (volumes.isEmpty) return _cover();
-    final choice = await showJellySheet<int>(
+    final book = widget.books.book(widget.book.id) ?? widget.book;
+    final choice = await showJellySheet<_CoverSource>(
       context: context,
       reduceMotion: widget.library.reduceMotion,
-      heightFactor: .72,
+      heightFactor: .48,
       builder: (sheet) => ListView(
         padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
         children: [
@@ -63,33 +66,91 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
           const SizedBox(height: 16),
           GlassTextButton(
             key: const ValueKey('local-cover-pick-image'),
-            onPressed: () => Navigator.pop(sheet, -1),
+            onPressed: () => Navigator.pop(sheet, _CoverSource.image),
             child: const AppText('从图片选择'),
           ),
-          const SizedBox(height: 16),
-          const AppText('使用分卷封面'),
-          const SizedBox(height: 12),
-          for (final volume in volumes)
+          const SizedBox(height: 8),
+          GlassTextButton(
+            key: const ValueKey('local-cover-pick-illustration'),
+            onPressed: book.chapters.isEmpty
+                ? null
+                : () => Navigator.pop(sheet, _CoverSource.illustration),
+            child: const AppText('从本书插图选择'),
+          ),
+          if (volumes.isNotEmpty) ...[
+            const SizedBox(height: 8),
             GlassTextButton(
-              key: ValueKey('local-cover-volume-${volume.id}'),
-              onPressed: () => Navigator.pop(sheet, volume.id),
-              child: Row(
-                children: [
-                  NovelCover(volume, width: 48, height: 68),
-                  const SizedBox(width: 16),
-                  Expanded(child: AppText(volume.title)),
-                ],
-              ),
+              key: const ValueKey('local-cover-pick-volume'),
+              onPressed: () => Navigator.pop(sheet, _CoverSource.volume),
+              child: const AppText('使用分卷封面'),
             ),
+          ],
         ],
       ),
     );
-    if (mounted && choice != null) {
-      await _cover(volume: choice == -1 ? null : choice);
+    if (!mounted || choice == null) return;
+    if (choice == _CoverSource.illustration) {
+      final url = await pushNovelPage<String>(
+        context,
+        ReaderVolumeIllustrationsPage(
+          novel: book,
+          chapter: -1,
+          loadChapter: (chapter) =>
+              widget.books.chapterContent(book.id, chapter),
+          selectCover: true,
+          reduceMotion: widget.library.reduceMotion,
+        ),
+        slot: ReaderVolumeIllustrationsPage,
+        reduceMotion: widget.library.reduceMotion,
+      );
+      if (mounted && url != null) await _cover(illustration: url);
+    } else if (choice == _CoverSource.volume) {
+      final volume = await showJellySheet<int>(
+        context: context,
+        reduceMotion: widget.library.reduceMotion,
+        heightFactor: .72,
+        builder: (sheet) => CustomScrollView(
+          slivers: [
+            const SliverPadding(
+              padding: EdgeInsets.fromLTRB(24, 8, 24, 16),
+              sliver: SliverToBoxAdapter(
+                child: ArchiveSection(title: '使用分卷封面', code: 'LOCAL / COVER'),
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+              sliver: SliverList.builder(
+                itemCount: volumes.length,
+                itemBuilder: (_, index) {
+                  final volume = volumes[index];
+                  return GlassTextButton(
+                    key: ValueKey('local-cover-volume-${volume.id}'),
+                    onPressed: () => Navigator.pop(sheet, volume.id),
+                    child: Row(
+                      children: [
+                        NovelCover(volume, width: 48, height: 68),
+                        const SizedBox(width: 16),
+                        Expanded(child: AppText(volume.title)),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      );
+      if (mounted && volume != null) await _cover(volume: volume);
+    } else {
+      await _cover();
     }
   }
 
-  Future<void> _cover({bool restore = false, int? volume}) async {
+  Future<void> _cover({
+    bool restore = false,
+    int? volume,
+    String? illustration,
+  }) async {
     if (_busy) return;
     setState(() {
       _busy = true;
@@ -99,6 +160,8 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
     try {
       if (restore) {
         await widget.books.restoreCover(widget.book.id);
+      } else if (illustration != null) {
+        await widget.books.setIllustrationCover(widget.book.id, illustration);
       } else if (volume != null) {
         await widget.books.setVolumeCover(widget.book.id, volume);
       } else {
@@ -276,7 +339,7 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
     await showJellySheet<void>(
       context: context,
       reduceMotion: widget.library.reduceMotion,
-      heightFactor: .72,
+      heightFactor: .48,
       builder: (_) => ListView(
         padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
         children: [

@@ -84,7 +84,7 @@ Widget _localLibraryHeader(
       ),
       GlassIconButton(
         key: const ValueKey('local-batch-organizer'),
-        icon: CupertinoIcons.checkmark_circle,
+        icon: CupertinoIcons.wand_stars,
         label: '批量整理',
         onPressed: controller?.importing == true
             ? null
@@ -1189,8 +1189,9 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                                           .featuredCount(featured.length),
                                     )
                                     .toList(),
-                                repeatFill:
-                                    organization.shelfPreferences.shouldRepeatFill,
+                                repeatFill: organization
+                                    .shelfPreferences
+                                    .shouldRepeatFill,
                                 library: widget.state,
                                 showProgressBar: organization.showProgressBar,
                                 seriesLabel: _seriesLabel,

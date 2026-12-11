@@ -24,6 +24,8 @@ import 'package:wenku8_flutter/catalog.dart';
 import 'package:wenku8_flutter/local_books.dart';
 import 'package:wenku8_flutter/local_import_batch.dart';
 import 'package:wenku8_flutter/reading_history.dart';
+import 'package:wenku8_flutter/reader_catalogue.dart';
+import 'package:wenku8_flutter/reader_volume_illustrations.dart';
 
 class _SlowLocalDetail extends OfflineNovelRepository {
   _SlowLocalDetail({required super.cache, required super.local});
@@ -734,6 +736,310 @@ void main() {
       throwsFormatException,
     );
   });
+
+  test(
+    'an illustration from a volume pins the omnibus cover until restored',
+    () async {
+      final second = await store.import(
+        LocalBookInput(
+          '第二卷.txt',
+          Uint8List.fromList(utf8.encode('第一章 第二卷\n这里是第二卷正文。')),
+        ),
+      );
+      await store.setCover(first.id, 'assets/report/season-spring.png');
+      final combined = await store.saveSeries(
+        title: '插图封面合订本',
+        volumes: [
+          (bookId: first.id, title: '第一卷'),
+          (bookId: second.id, title: '第二卷'),
+        ],
+      );
+      store.readingCoverChapterId = (_) => combined.chapters.first.id;
+      final source = File('${root.path}/${second.id}/img-1.png');
+      await source.writeAsBytes(image);
+      final url = 'wenku-local://${second.id}/img-1.png';
+      await expectLater(
+        store.setIllustrationCover(first.id, url),
+        throwsFormatException,
+      );
+      await store.load();
+      final originalCover = store.book(combined.id)!.coverUrl;
+      final changed = await store.setIllustrationCover(combined.id, url);
+      expect(changed.coverUrl, contains('cover-custom-'));
+      final indexFile = File('${root.path}/covers.json');
+      final index = jsonDecode(await indexFile.readAsString()) as Map;
+      expect(index.length, 2);
+      expect(
+        index.values,
+        everyElement(matches(r'^cover-custom-[0-9]+\.png$')),
+      );
+      expect(await LocalBookMedia.loadCover(changed.coverUrl!), isNotEmpty);
+      await store.load();
+      expect(store.book(combined.id)!.coverUrl, changed.coverUrl);
+      final legacyName = 'cover-illustration-1.png';
+      final legacyFile = File('${root.path}/${combined.id}/$legacyName');
+      await legacyFile.writeAsBytes(image);
+      index['${combined.id}'] = legacyName;
+      await indexFile.writeAsString(jsonEncode(index));
+      await store.load();
+      final migrated = jsonDecode(await indexFile.readAsString()) as Map;
+      expect(migrated['${first.id}'], index['${first.id}']);
+      expect(
+        migrated['${combined.id}'],
+        matches(r'^cover-custom-[0-9]+\.png$'),
+      );
+      expect(
+        store.book(combined.id)!.coverUrl,
+        endsWith(migrated['${combined.id}']),
+      );
+      expect(await legacyFile.readAsBytes(), image);
+      expect(await source.readAsBytes(), image);
+      expect((await store.restoreCover(combined.id)).coverUrl, originalCover);
+    },
+  );
+
+  testWidgets(
+    'catalogue exposes illustrations and the shared gallery switches volumes',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      final semantics = tester.ensureSemantics();
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final second = (await tester.runAsync(
+        () => store.import(
+          LocalBookInput(
+            '第二卷.txt',
+            Uint8List.fromList(utf8.encode('第一章 第二卷\n这里是第二卷正文。')),
+          ),
+        ),
+      ))!;
+      final combined = (await tester.runAsync(
+        () => store.saveSeries(
+          title: '插图合订本',
+          volumes: [
+            (bookId: first.id, title: '第一卷'),
+            (bookId: second.id, title: '第二卷'),
+          ],
+        ),
+      ))!;
+      final navigator = GlobalKey<NavigatorState>();
+      final firstUrl = 'wenku-local://${first.id}/img-1.png';
+      final secondUrl = 'wenku-local://${second.id}/img-1.png';
+      await tester.runAsync(() async {
+        await store.load();
+        await store.setCover(second.id, 'assets/report/season-autumn.png');
+        await File('${root.path}/${second.id}/img-1.png').writeAsBytes(image);
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigator,
+          theme: ThemeData.dark(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(1.4)),
+            child: child!,
+          ),
+          home: const Scaffold(),
+        ),
+      );
+      ReaderCatalogueAction? catalogueAction;
+      navigator.currentState!
+          .push<ReaderCatalogueAction>(
+            MaterialPageRoute(
+              builder: (_) => Scaffold(
+                body: ReaderCatalogue(
+                  novel: combined,
+                  currentChapter: 0,
+                  reduceMotion: true,
+                ),
+              ),
+            ),
+          )
+          .then((action) => catalogueAction = action);
+      await tester.pumpAndSettle();
+      final entry = find.byKey(
+        const ValueKey('reader-catalogue-illustrations'),
+      );
+      expect(tester.getSize(entry).shortestSide, greaterThanOrEqualTo(44));
+      final order = find.byKey(const ValueKey('reader-catalogue-order'));
+      expect(entry.hitTestable(), findsOneWidget);
+      expect(order.hitTestable(), findsOneWidget);
+      expect(
+        tester.getRect(entry).right,
+        lessThanOrEqualTo(tester.getRect(order).left),
+      );
+      expect(
+        tester
+            .widget<ArchiveIcon>(
+              find.descendant(of: order, matching: find.byType(ArchiveIcon)),
+            )
+            .symbol,
+        ArchiveSymbol.catalogueOrder,
+      );
+      final symbol = tester.widget<ArchiveIcon>(
+        find.descendant(of: entry, matching: find.byType(ArchiveIcon)),
+      );
+      expect(symbol.symbol, ArchiveSymbol.volumeIllustrations);
+      expect(symbol.animate, isFalse);
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(catalogueAction, ReaderCatalogueAction.openIllustrations);
+
+      String? selectedCover;
+      navigator.currentState!
+          .push<String>(
+            MaterialPageRoute(
+              builder: (_) => ReaderVolumeIllustrationsPage(
+                novel: combined,
+                chapter: 0,
+                selectCover: true,
+                loadChapter: (chapter) async =>
+                    '<!--image-->${chapter.volumeId == first.id ? firstUrl : secondUrl}<!--image-->',
+              ),
+            ),
+          )
+          .then((url) => selectedCover = url);
+      final firstTile = find.byKey(ValueKey('volume-image-$firstUrl'));
+      final secondTile = find.byKey(ValueKey('volume-image-$secondUrl'));
+      final scope = find.byKey(const ValueKey('book-illustration-scope'));
+      await tester.pumpAndSettle();
+      expect(firstTile, findsOneWidget);
+      expect(secondTile, findsNothing);
+      final retry = find.bySemanticsLabel('图片加载失败，点按重试');
+      for (var i = 0; i < 20 && retry.evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      expect(retry, findsOneWidget);
+      expect(find.bySemanticsLabel('使用插图 1 作为封面'), findsNothing);
+      // The cover action is only exposed once the pixels have decoded.
+      Future<void> waitForDecoded(String label) async {
+        final finder = find.bySemanticsLabel(label);
+        for (var i = 0; i < 40 && finder.evaluate().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        expect(finder, findsOneWidget);
+      }
+
+      await tester.runAsync(
+        () => File('${root.path}/${first.id}/img-1.png').writeAsBytes(image),
+      );
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(selectedCover, isNull);
+      final wheel = find.byKey(
+        const ValueKey('book-illustration-volume-wheel'),
+      );
+      final byVolume = find.byKey(
+        const ValueKey('book-illustration-scope-volume'),
+      );
+      await tester.tap(scope);
+      await tester.pumpAndSettle();
+      expect(wheel, findsNothing);
+      await tester.tap(byVolume);
+      await tester.pumpAndSettle();
+      expect(wheel, findsOneWidget);
+      expect(
+        tester.getCenter(wheel).dx,
+        greaterThan(tester.getCenter(byVolume).dx),
+      );
+      await tester.drag(wheel, const Offset(0, -75));
+      await tester.pumpAndSettle();
+      expect(find.text('已选：第二卷'), findsOneWidget);
+      final confirm = find.byKey(
+        const ValueKey('book-illustration-volume-confirm'),
+      );
+      await tester.ensureVisible(confirm);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(firstTile, findsNothing);
+      expect(secondTile, findsOneWidget);
+      final bookTitle = find.text(combined.title);
+      final volumeTitle = find.descendant(
+        of: scope,
+        matching: find.text('第二卷'),
+      );
+      expect(bookTitle, findsOneWidget);
+      expect(volumeTitle, findsOneWidget);
+      expect(find.text('第二卷'), findsOneWidget);
+      expect(
+        tester.getTopLeft(bookTitle).dy,
+        lessThan(tester.getTopLeft(volumeTitle).dy),
+      );
+      await tester.tap(scope);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('book-illustration-scope-all')),
+      );
+      await tester.pumpAndSettle();
+      expect(firstTile, findsOneWidget);
+      expect(secondTile, findsOneWidget);
+      await tester.ensureVisible(secondTile);
+      await tester.pumpAndSettle();
+      await waitForDecoded('使用插图 2 作为封面');
+      await tester.tap(secondTile);
+      await tester.pumpAndSettle();
+      expect(selectedCover, secondUrl);
+
+      SharedPreferences.setMockInitialValues({});
+      final preferences = await SharedPreferences.getInstance();
+      final library = LibraryState(preferences);
+      addTearDown(library.dispose);
+      navigator.currentState!.push<void>(
+        MaterialPageRoute(
+          builder: (_) =>
+              LocalBookEditor(book: combined, books: store, library: library),
+        ),
+      );
+      await tester.pumpAndSettle();
+      semantics.dispose();
+      final changeCover = find.byKey(const ValueKey('local-edit-cover'));
+      await Scrollable.ensureVisible(
+        tester.element(changeCover),
+        alignment: .5,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(changeCover);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('local-cover-pick-image')),
+        findsOneWidget,
+      );
+      final volumeCover = find.byKey(
+        ValueKey('local-cover-volume-${second.id}'),
+      );
+      expect(volumeCover, findsNothing);
+      await tester.tap(find.byKey(const ValueKey('local-cover-pick-volume')));
+      await tester.pumpAndSettle();
+      expect(volumeCover, findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('local-cover-pick-image')),
+        findsNothing,
+      );
+      navigator.currentState!.pop();
+      await tester.pumpAndSettle();
+      await tester.tap(changeCover);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('local-cover-pick-illustration')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderVolumeIllustrationsPage), findsOneWidget);
+      expect(
+        find.descendant(of: scope, matching: find.text('全书插图')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('omnibus cover badge fits narrow cover at large text scale', (
     tester,
