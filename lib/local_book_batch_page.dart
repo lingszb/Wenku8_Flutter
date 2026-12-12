@@ -1,3 +1,4 @@
+import 'local_book_editor.dart' show LocalCoverChoice, chooseLocalCover;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
@@ -52,7 +53,7 @@ class LocalBookBatchPage extends StatefulWidget {
 
 enum _BatchTask { volumes, archive, category, cover }
 
-enum _CoverMode { shared, ordered }
+enum _CoverMode { shared, ordered, sources }
 
 class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
   late final _selected = {...?widget.selected};
@@ -196,32 +197,34 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
     final books = _targets;
     final documents = widget.documents ?? BookDocuments();
     final images = <BookDocumentSelection>[];
+    final choices = <int, LocalCoverChoice>{};
+    final picked = <int, BookDocumentSelection>{};
     try {
       _CoverMode? mode;
       if (!restore) {
-        mode = await showDialog<_CoverMode>(
+        mode = books.length == 1 ? _CoverMode.sources : await showJellySheet<_CoverMode>(
           context: context,
-          builder: (dialog) => SimpleDialog(
-            title: const Text('批量更换封面'),
+          reduceMotion: widget.library.reduceMotion,
+          builder: (sheet) => ListView(
+            padding: const EdgeInsets.all(24),
             children: [
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(dialog, _CoverMode.shared),
-                child: const Text('共用一张图片'),
-              ),
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(dialog, _CoverMode.ordered),
-                child: const Text('按勾选顺序逐本配图'),
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-                child: Text('第 1 本勾选的书使用第 1 张图片，以此类推。全选时按当前列表顺序加入队列。'),
-              ),
+              const ArchiveSection(title: '更换封面', code: 'LOCAL / COVER'),
+              for (final (value, label) in const [
+                (_CoverMode.shared, '共用一张图片'),
+                (_CoverMode.ordered, '按勾选顺序逐本配图'),
+                (_CoverMode.sources, '逐本选择图片、插图或分卷封面'),
+              ])
+                GlassTextButton(
+                  onPressed: () => Navigator.pop(sheet, value),
+                  child: AppText(label),
+                ),
+              const AppText('按勾选顺序处理，全选时使用列表顺序。确认前取消不会更换封面。'),
             ],
           ),
         );
         if (!mounted || mode == null) return;
         final ordered = mode == _CoverMode.ordered;
-        final imageCount = ordered ? books.length : 1;
+        final imageCount = mode == _CoverMode.shared ? 1 : books.length;
         for (var index = 0; index < imageCount; index++) {
           if (ordered) {
             final proceed = await showDialog<bool>(
@@ -243,9 +246,17 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
             );
             if (!mounted || proceed != true) return;
           }
+          if (mode == _CoverMode.sources) {
+            if (!mounted) return;
+            final choice = await chooseLocalCover(context, books[index], widget.books, widget.library.reduceMotion);
+            if (!mounted || choice == null) return;
+            choices[index] = choice;
+            if (choice.illustration != null || choice.volume != null) continue;
+          }
           final image = await documents.pickImage();
           if (image == null) return;
           images.add(image);
+          picked[index] = image;
           if (!mounted) return;
           if (image.path?.isNotEmpty != true) {
             throw FormatException(image.error ?? '图片不可读取，请重新选择');
@@ -262,7 +273,9 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                 itemCount: books.length,
                 itemBuilder: (_, index) => ListTile(
                   title: Text('${index + 1}. ${books[index].title}'),
-                  subtitle: Text(images[ordered ? index : 0].name),
+                  subtitle: Text(choices[index]?.illustration != null ? '本书插图'
+                      : choices[index]?.volume != null ? '分卷封面'
+                      : picked[mode == _CoverMode.shared ? 0 : index]!.name),
                 ),
               ),
             ),
@@ -287,9 +300,13 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
         try {
           final updated = restore
               ? await widget.books.restoreCover(book.id)
+              : choices[index]?.illustration != null
+              ? await widget.books.setIllustrationCover(book.id, choices[index]!.illustration!)
+              : choices[index]?.volume != null
+              ? await widget.books.setVolumeCover(book.id, choices[index]!.volume!)
               : await widget.books.setCover(
                   book.id,
-                  images[mode == _CoverMode.ordered ? index : 0].path!,
+                  picked[mode == _CoverMode.shared ? 0 : index]!.path!,
                 );
           await widget.library.setShelfMembership(
             updated.id,

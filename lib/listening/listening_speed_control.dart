@@ -81,7 +81,7 @@ class _ListeningSpeedControlState extends State<ListeningSpeedControl> {
           builder: (context, snapshot) {
             if (snapshot.hasError) {
               return TextButton(
-                onPressed: () => setState(() => _rates = _load()),
+                onPressed: () => setState(() => _rates = widget.ratesLoader?.call()),
                 child: const Text('语速能力读取失败，点击重试'),
               );
             }

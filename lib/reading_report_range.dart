@@ -153,3 +153,39 @@ class _ReadingReportDateSheetState extends State<ReadingReportDateSheet> {
     ),
   );
 }
+
+Future<int?> pickReadingPeriod(BuildContext context, ReadingReportRange range,
+    String caption, bool reduceMotion) => showJellySheet<int>(
+      context: context,
+      reduceMotion: reduceMotion,
+      builder: (sheet) => SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(24, 10, 24, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const ArchiveSection(title: '统计日期', code: 'READING / DATE RANGE'),
+            if (range.custom) ...[
+              const SizedBox(height: 12),
+              AppText(caption, style: Theme.of(sheet).textTheme.bodySmall),
+            ],
+            const SizedBox(height: 14),
+            for (final (index, period) in const [7, 30, 90, 365].indexed)
+              GlassMenuItem(
+                key: ValueKey('statistics-period-$period'),
+                order: index,
+                label: '近 $period 天',
+                selected: !range.custom && range.period == period,
+                onPressed: () => Navigator.pop(sheet, period),
+              ),
+            GlassMenuItem(
+              key: const ValueKey('statistics-custom-range'),
+              order: 4,
+              label: '自定义日期',
+              selected: range.custom,
+              onPressed: () => Navigator.pop(sheet, 0),
+            ),
+          ],
+        ),
+      ),
+    );

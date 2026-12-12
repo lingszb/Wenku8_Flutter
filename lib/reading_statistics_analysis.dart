@@ -409,7 +409,10 @@ class ReadingStatisticsAnalysis {
     final unknownCompletionDates = completionRecords
         .where((record) => record.at == null)
         .length;
+    final volume = activity.volumeBetween(start, end);
     return ReadingStatisticsAnalysis._(
+      pagesRead: volume?.pages,
+      wordsRead: volume?.characters,
       start: start,
       end: end,
       snapshotAt: snapshotAt,
@@ -508,6 +511,8 @@ class ReadingStatisticsAnalysis {
   }
 
   ReadingStatisticsAnalysis._({
+    required this.pagesRead,
+    required this.wordsRead,
     required this.start,
     required this.end,
     required this.snapshotAt,
@@ -574,9 +579,8 @@ class ReadingStatisticsAnalysis {
   final StatisticsStreak longestStreak;
   final StatisticsHalfYears halves;
   final StatisticsCoverage coverage;
-  // Page/chapter positions are layout snapshots, not measured reading volume.
-  int? get pagesRead => null;
-  int? get wordsRead => null;
+  // Observed foreground screens and non-whitespace characters only.
+  final int? pagesRead, wordsRead;
 }
 
 class StatisticsAnalysisDay {

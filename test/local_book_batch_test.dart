@@ -1,3 +1,4 @@
+import 'package:wenku8_flutter/local_series_editor.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -208,6 +209,24 @@ void main() {
       expect(org.groupOf(id), group);
     }
     expect(org.groupOf(BatchBooks.third.id), isNot(group));
+  });
+
+  testWidgets('single book title matches stay scoped and require confirmation', (tester) async {
+    final store = SupplementBooks();
+    addTearDown(store.dispose);
+    await tester.pumpWidget(MaterialApp(home: LocalSeriesEditor(
+      book: store.books.last, books: store, library: library,
+    )));
+    await tester.pumpAndSettle();
+    final button = find.byKey(const ValueKey('series-title-match'));
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('独立故事 ·'), findsOneWidget);
+    expect(find.textContaining('星空旅人'), findsNothing);
+    await tester.tap(find.textContaining('独立故事 ·'));
+    await tester.pumpAndSettle();
+    expect(store.series, isEmpty);
   });
 
   testWidgets('regex review is opt-in and leaves originals untouched', (tester) async {

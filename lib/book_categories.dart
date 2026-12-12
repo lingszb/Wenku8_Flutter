@@ -352,8 +352,8 @@ class _CategoryListSheetState extends State<_CategoryListSheet> {
               const SizedBox(height: 12),
               for (final choice in const {
                 '_authors': '按作者分类',
-                '_tags': '按标签分类',
                 '_series': '按系列分类',
+                '_tags': '按标签分类',
               }.entries)
                 GlassTextButton(
                   key: ValueKey(

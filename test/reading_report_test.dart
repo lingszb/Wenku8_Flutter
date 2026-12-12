@@ -1,3 +1,5 @@
+import 'package:wenku8_flutter/reading_activity.dart';
+import 'package:wenku8_flutter/reading_report_options.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -10,6 +12,37 @@ import 'package:wenku8_flutter/reading_report_page.dart';
 import 'package:wenku8_flutter/reading_report_range.dart';
 
 void main() {
+  test('visible pages settle once and merge without double counting', () async {
+    final store = ReadingActivityStore();
+    final day = DateTime(2026, 4, 12);
+    var elapsed = Duration.zero;
+    final session = ReadingActivitySession(store: store, bookId: 42,
+        now: () => day.add(elapsed), elapsed: () => elapsed);
+    session.recordVisiblePage(88);
+    session.setActive(true);
+    elapsed = const Duration(seconds: 2);
+    session.recordVisiblePage(31);
+    session.recordVisiblePage(0);
+    session.dispose();
+    final copy = ReadingActivityStore(record: store.encode());
+    await copy.mergeRecord(store.encode());
+    expect(copy.volumeBetween(day, day), (pages: 2, characters: 31));
+    expect(copy.volumeBetween(DateTime(2026), DateTime(2026, 3)), isNull);
+    copy.dispose();
+    store.dispose();
+  });
+
+  test('report signature and palette survive reopening', () async {
+    SharedPreferences.setMockInitialValues({});
+    await const ReadingReportOptions(
+      palette: ReadingReportPalette.plum, nickname: '小满', signature: false,
+    ).save();
+    final saved = await ReadingReportOptions.load();
+    expect(saved.palette, ReadingReportPalette.plum);
+    expect(saved.nickname, '小满');
+    expect(saved.signature, isFalse);
+  });
+
   testWidgets('historical report and PNG share the selected interval', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final state = await LibraryState.load();

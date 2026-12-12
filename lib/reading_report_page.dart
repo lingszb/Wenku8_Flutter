@@ -1,3 +1,4 @@
+import 'reading_report_options.dart';
 import 'package:flutter/material.dart';
 
 import 'app_ui.dart';
@@ -35,6 +36,66 @@ class _ReadingReportPageState extends State<ReadingReportPage> {
 
   DateTime get _now => widget.now ?? DateTime.now();
 
+  ReadingReportOptions _options = const ReadingReportOptions();
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    ReadingReportOptions.load().then((value) {
+      if (mounted) setState(() {
+        _options = value;
+        _loaded = true;
+      });
+    });
+  }
+
+  Future<void> _customize() async {
+    var draft = _options;
+    final updated = await showJellySheet<ReadingReportOptions>(
+      context: context,
+      reduceMotion: widget.state.reduceMotion,
+      builder: (sheet) => StatefulBuilder(builder: (context, change) {
+        return ListView(padding: const EdgeInsets.all(24), children: [
+          const ArchiveSection(title: '配色与签名', code: 'REPORT / STYLE'),
+          Wrap(spacing: 8, children: [
+            for (final palette in ReadingReportPalette.values)
+              ChoiceChip(
+                avatar: CircleAvatar(backgroundColor: _ink(palette)),
+                label: Text(palette.label),
+                selected: draft.palette == palette,
+                onSelected: (_) => change(() => draft = draft.copyWith(palette: palette)),
+              ),
+          ]),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('在报告和导出图片上显示签名'),
+            value: draft.signature,
+            onChanged: (value) => change(() => draft = draft.copyWith(signature: value)),
+          ),
+          TextFormField(
+            initialValue: draft.nickname,
+            enabled: draft.signature,
+            maxLength: 24,
+            decoration: const InputDecoration(labelText: '签名', hintText: '留空使用「纸间」'),
+            onChanged: (value) => draft = draft.copyWith(nickname: value.trim()),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(sheet, draft),
+            child: const Text('应用到报告'),
+          ),
+        ]);
+      }),
+    );
+    if (updated == null || !mounted) return;
+    setState(() => _options = updated);
+    try {
+      await updated.save();
+    } catch (_) {
+      if (mounted) showNovelFeedback(context, '本次已应用，设置未能保存');
+    }
+  }
+
   bool _busy = false;
   String? _error;
 
@@ -64,6 +125,13 @@ class _ReadingReportPageState extends State<ReadingReportPage> {
   }
 
   Future<void> _pickRange() async {
+    final period = await pickReadingPeriod(context, _range,
+        _date(_range.from ?? _now) + ' — ' + _date(_range.endAt(_now)), widget.state.reduceMotion);
+    if (!mounted || period == null) return;
+    if (period > 0) {
+      setState(() => _range = ReadingReportRange(period: period));
+      return;
+    }
     final picked = await pickReadingReportRange(
       context,
       now: _now,
@@ -89,7 +157,7 @@ class _ReadingReportPageState extends State<ReadingReportPage> {
       snapshotAt: now,
       period: _range.daysAt(now),
     );
-    final card = ReadingReportCard(data);
+    final card = ReadingReportCard(data, options: _options);
     final colors = Theme.of(context).colorScheme;
     return ArchiveFeaturePage(
       title: '阅读报告',
@@ -108,9 +176,17 @@ class _ReadingReportPageState extends State<ReadingReportPage> {
             ]),
           ),
           const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              icon: const Icon(Icons.palette_outlined),
+              onPressed: _loaded && !_busy ? _customize : null,
+              label: const Text('配色与签名'),
+            ),
+          ),
           ClipRRect(
             borderRadius: BorderRadius.circular(22),
-            child: ReadingReportCard(data, showHeading: false),
+            child: ReadingReportCard(data, options: _options, showHeading: false),
           ),
           const SizedBox(height: 16),
           Wrap(
@@ -119,7 +195,7 @@ class _ReadingReportPageState extends State<ReadingReportPage> {
             runSpacing: 8,
             children: [
               GallerySaveButton(
-                enabled: !_busy,
+                enabled: _loaded && !_busy,
                 foreground: colors.onPrimary,
                 background: colors.primary,
                 onSave: (token) => _export(card, token: token),
@@ -133,7 +209,7 @@ class _ReadingReportPageState extends State<ReadingReportPage> {
                 ),
               ),
               OutlinedButton(
-                onPressed: _busy ? null : () => _export(card, share: true),
+                onPressed: !_loaded || _busy ? null : () => _export(card, share: true),
                 child: const Text('分享图片'),
               ),
             ],
@@ -141,7 +217,7 @@ class _ReadingReportPageState extends State<ReadingReportPage> {
           if (_error case final message?)
             Text(message, style: TextStyle(color: colors.error)),
           const SizedBox(height: 12),
-          Text('图片仅含日期、汇总和热力图，不含书名、摘录原文或笔记。',
+          Text('图片含日期、汇总、热力图及已启用的签名，不含书名、摘录原文或笔记。',
               style: Theme.of(context).textTheme.bodySmall),
           if (data.activeDays > 0) ...[
             const SizedBox(height: 24),
@@ -172,20 +248,32 @@ String _duration(int seconds) {
   return '${minutes ~/ 60} 小时 ${minutes % 60} 分';
 }
 
+Color _ink(ReadingReportPalette palette) => switch (palette) {
+  ReadingReportPalette.pine => const Color(0xff25685a),
+  ReadingReportPalette.vermilion => const Color(0xffac4333),
+  ReadingReportPalette.blue => const Color(0xff355897),
+  ReadingReportPalette.plum => const Color(0xff795181),
+};
+
 /// The export uses only this aggregate snapshot, never the surrounding controls.
 class ReadingReportCard extends StatelessWidget {
-  const ReadingReportCard(this.data, {this.showHeading = true, super.key});
+  const ReadingReportCard(this.data, {this.showHeading = true, this.options = const ReadingReportOptions(), super.key});
   final ReadingStatisticsData data;
   final bool showHeading;
+  final ReadingReportOptions options;
   String get rangeLabel => '${_date(data.dates.first)} — ${_date(data.dates.last)}';
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final colors = ColorScheme.fromSeed(
+      seedColor: _ink(options.palette), brightness: theme.brightness,
+    );
     final marks = data.analysis.marks;
     final peak = data.peakDate;
     final facts = [
+      ('阅读页数', data.analysis.pagesRead == null ? '未记录' : '${data.analysis.pagesRead} 页'),
+      ('阅读字数', data.analysis.wordsRead == null ? '未记录' : '${data.analysis.wordsRead} 字'),
       ('活跃天数', '${data.activeDays} 天'),
       ('阅读书目', '${data.periodBooks} 本'),
       ('读完书籍', '${data.analysis.completedBooks.length} 本'),
@@ -231,6 +319,9 @@ class ReadingReportCard extends StatelessWidget {
           const SizedBox(height: 10),
           Text('活跃日指有阅读时长的日期。书目按书去重，读完和标记只统计区间内有日期的记录。',
               style: theme.textTheme.bodySmall),
+          const SizedBox(height: 6),
+          Text('停留 1 秒后计入，滚动模式按屏计。单次打开内只累计新显示的正文字符，不含空白。旧记录不补算。',
+              style: theme.textTheme.bodySmall),
           section('阅读节奏'),
           Text(data.observedDays == 0
               ? '这段时间还没有可用记录。'
@@ -251,6 +342,12 @@ class ReadingReportCard extends StatelessWidget {
           section('当前藏书'),
           Text('本地 ${data.localBooks} 本 · 收藏 ${data.onlineBooks} 本'),
           Text('按当前书库统计，不随日期范围变化。', style: theme.textTheme.bodySmall),
+          if (options.signature) ...[
+            const Divider(height: 30),
+            Text(options.nickname.isEmpty ? '纸间' : options.nickname,
+              textAlign: TextAlign.end,
+              style: theme.textTheme.titleMedium?.copyWith(color: colors.primary)),
+          ],
         ]),
       ),
     );

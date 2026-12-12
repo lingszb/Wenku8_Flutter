@@ -5791,6 +5791,64 @@ class _ReaderPageState extends State<ReaderPage>
 
   bool get _verifiedEligible => _activityEligible && !_selection.value;
 
+  Timer? _volumeTimer;
+  final _seenRanges = <(int, int), List<(int, int)>>{};
+
+  // Only count newly exposed source spans during this reader visit.
+  void _measureAfterDwell() {
+    _volumeTimer?.cancel();
+    if (!_activityEligible || !_readingActivity.active) return;
+    final chapter = _chapter;
+    _volumeTimer = Timer(const Duration(seconds: 1), () {
+      final content = _currentContent;
+      if (!mounted || !_verifiedEligible || !_readingActivity.active ||
+          content == null || chapter != _chapter) return;
+      void record(Iterable<(int, int, int)> ranges) {
+        var count = 0;
+        var fresh = false;
+        for (final (index, from, until) in ranges) {
+          if (index < 0 || index >= content.paragraphs.length) continue;
+          final text = content.paragraphs[index];
+          final image = readerIllustrationUrl(text) != null || text.trim() == '[插图]';
+          final end = image ? 1 : until.clamp(0, text.length);
+          final start = image ? 0 : from.clamp(0, end);
+          if (start >= end) continue;
+          final spans = _seenRanges.putIfAbsent((chapter, index), () => []);
+          var cursor = start;
+          void add(int limit) {
+            if (limit <= cursor) return;
+            fresh = true;
+            if (!image) count += text.substring(cursor, limit).replaceAll(RegExp(r'\s+'), '').runes.length;
+          }
+          for (final (lo, hi) in spans) {
+            if (lo >= end) break;
+            add(math.min(end, lo));
+            cursor = math.max(cursor, hi);
+          }
+          add(end);
+          var left = start, right = end;
+          spans.removeWhere((span) {
+            if (span.$2 < left || span.$1 > right) return false;
+            left = math.min(left, span.$1);
+            right = math.max(right, span.$2);
+            return true;
+          });
+          spans.add((left, right));
+          spans.sort((a, b) => a.$1.compareTo(b.$1));
+        }
+        if (fresh) _readingActivity.recordVisiblePage(count);
+      }
+      if (_paginated) {
+        for (final leaf in _paged.visibleLeaves) {
+          record(leaf.fragments.where((f) => !f.rule).map((f) => (f.paragraph, f.start, f.end)));
+        }
+      } else if (_scroll.hasClients && !_scroll.position.isScrollingNotifier.value) {
+        record(_paragraphRegistry.visibleRanges(_scroll.offset + _readingInset,
+            _scroll.offset + _scroll.position.viewportDimension, content));
+      }
+    });
+  }
+
   void _syncReadingActivity() {
     if (!_activityAttached) return;
     if (!_verifiedEligible) {
@@ -5809,6 +5867,7 @@ class _ReaderPageState extends State<ReaderPage>
         _activityStartQueued = false;
         if (mounted && _activityAttached) {
           _readingActivity.setActive(_activityEligible);
+          _measureAfterDwell();
           _verifiedReading.setActive(_verifiedEligible);
         }
       });
@@ -5822,6 +5881,7 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   void _pagedReadingChanged() {
+    _measureAfterDwell();
     final origin = _pageAdvanceOrigin;
     if (origin != null &&
         _verifiedEligible &&
@@ -6340,6 +6400,8 @@ class _ReaderPageState extends State<ReaderPage>
   void didUpdateWidget(covariant ReaderPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.state != widget.state) {
+      _volumeTimer?.cancel();
+      _seenRanges.clear();
       _readingActivity.dispose();
       _verifiedReading.dispose();
       _readingActivity = ReadingActivitySession(
@@ -6372,6 +6434,7 @@ class _ReaderPageState extends State<ReaderPage>
   void deactivate() {
     _readingActivity.setActive(false);
     _verifiedReading.setActive(false);
+    _volumeTimer?.cancel();
     _activityAttached = false;
     _pageAdvanceOrigin = null;
     _scrollAdvanceOrigin = null;
@@ -8082,6 +8145,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   void _pagedReady() {
     if (!mounted || !_paginated || !_paged.ready) return;
+    _measureAfterDwell();
     final saved = _restorePending;
     _restoreAlignStart = false;
     _restorePending = null;
@@ -10709,6 +10773,7 @@ class _ReaderPageState extends State<ReaderPage>
           if (_chapterOverscroll.sign != delta.sign) _chapterOverscroll = 0;
           _chapterOverscroll += delta;
         } else if (notification is ScrollEndNotification) {
+          _measureAfterDwell();
           final origin = _scrollAdvanceOrigin;
           _scrollAdvanceOrigin = null;
           if (origin != null &&
