@@ -1,5 +1,5 @@
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/foundation.dart';
+
 import 'package:flutter/material.dart';
 
 import 'app_interactions.dart';
@@ -246,9 +246,6 @@ class _HapticSettingsPageState extends State<HapticSettingsPage>
   Widget _category(HapticCategory category, HapticPreferences preferences) {
     final setting = preferences.forCategory(category);
     final active = preferences.enabled && setting.enabled && !_saving;
-    final systemStrength =
-        defaultTargetPlatform == TargetPlatform.iOS &&
-        category == HapticCategory.result;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -268,9 +265,7 @@ class _HapticSettingsPageState extends State<HapticSettingsPage>
         Row(
           children: [
             Expanded(
-              child: systemStrength
-                  ? AppText('强度由系统控制', style: _supportingStyle)
-                  : _strengthPicker(
+              child: _strengthPicker(
                       pickerKey: 'haptic-${category.name}-strength',
                       value: setting.strength,
                       enabled: active && _canAdjustStrength,

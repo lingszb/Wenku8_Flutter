@@ -1,6 +1,6 @@
 # Android 项目管理与 CI/CD
 
-当前主线只管理 Android；iOS、HarmonyOS 暂缓。所有开发通过功能分支和 PR 进入 `master`。
+仅开发、构建与维护 Android。所有开发通过功能分支和 PR 进入 `master`。
 
 ## 1. PR 检查与合并
 

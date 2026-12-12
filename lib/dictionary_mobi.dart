@@ -435,7 +435,7 @@ class _MobiNative {
   static DynamicLibrary _library() {
     const fixture = String.fromEnvironment('MOBI_DICTIONARY_LIBRARY');
     if (fixture.isNotEmpty) return DynamicLibrary.open(fixture);
-    if (Platform.isIOS) return DynamicLibrary.process();
+
     return DynamicLibrary.open(
       Platform.isAndroid ? 'libwenku_mobi.so' : 'libwenku_book_engine.so',
     );

@@ -30,8 +30,6 @@ import 'performance_preferences.dart';
 import 'haptic_preferences.dart';
 import 'touch_sampling.dart';
 import 'updates/app_updates.dart';
-import 'updates/ios_update_platform.dart';
-import 'updates/harmony_update_platform.dart';
 import 'updates/update_page.dart';
 import 'lan_reading_sync.dart';
 import 'reader_handoff_navigation.dart';
@@ -155,20 +153,6 @@ Future<Widget> _loadApplication() async {
     network: network,
     updates: defaultTargetPlatform == TargetPlatform.android
         ? AppUpdates(preferences: prefs)
-        : LocalPlatform.ios
-        ? AppUpdates(
-            preferences: prefs,
-            platform: IOSUpdatePlatform(),
-            packageUpdates: false,
-            notificationAssetExtension: '.ipa',
-          )
-        : LocalPlatform.harmony
-        ? AppUpdates(
-            preferences: prefs,
-            platform: HarmonyUpdatePlatform(),
-            packageUpdates: false,
-            notificationAssetExtension: '.hap',
-          )
         : null,
   );
   if (listening != null) {
@@ -515,10 +499,6 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
       SystemChrome.setPreferredOrientations(
         force
             ? [DeviceOrientation.portraitUp]
-            // Flutter-OH maps an empty list to UNSPECIFIED, which leaves the
-            // main window portrait. All four enables system-lock-aware rotation.
-            : LocalPlatform.harmony
-            ? DeviceOrientation.values
             : [],
       ),
     );

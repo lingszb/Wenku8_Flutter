@@ -228,9 +228,7 @@ class _ReadingMomentDialogState extends State<ReadingMomentDialog>
       final textSize = MediaQuery.textScalerOf(context).scale(14);
       final icons = constraints.maxWidth >= 300 && textSize <= 17;
       final vertical =
-          constraints.maxWidth < textSize * 8 + 66 + (icons ? 50 : 0) ||
-          (LocalPlatform.harmony &&
-              constraints.maxWidth < GallerySaveButton.minimumWidth * 2 + 10);
+          constraints.maxWidth < textSize * 8 + 66 + (icons ? 50 : 0);
       Widget label(String value, IconData icon) => Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -243,9 +241,7 @@ class _ReadingMomentDialogState extends State<ReadingMomentDialog>
         onPressed: onPressed,
         child: label('保存图片', CupertinoIcons.arrow_down_to_line),
       );
-      final save = LocalPlatform.harmony && _reveal.value < 1
-          ? saveLabel(null)
-          : GallerySaveButton(
+      final save = GallerySaveButton(
               enabled: !_exporting,
               foreground: scheme.surface,
               background: scheme.onSurface,

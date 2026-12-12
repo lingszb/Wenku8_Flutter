@@ -1124,19 +1124,6 @@ class _ReaderIllustrationGalleryState extends State<ReaderIllustrationGallery> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    bottomNavigationBar: LocalPlatform.harmony
-        ? ColoredBox(
-            color: Theme.of(context).colorScheme.surface,
-            child: SafeArea(
-              top: false,
-              minimum: const EdgeInsets.all(12),
-              child: Center(
-                heightFactor: 1,
-                child: SizedBox(width: 160, child: _saveButton(context)),
-              ),
-            ),
-          )
-        : null,
     body: Atmosphere(
       child: GlassHeaderLayout(
         header: ArchiveHeaderBar(
@@ -1151,7 +1138,7 @@ class _ReaderIllustrationGalleryState extends State<ReaderIllustrationGallery> {
           ),
           actions: [
             if (widget.onBookmark != null) _bookmarkButton(context),
-            if (!LocalPlatform.harmony) _saveButton(context),
+            _saveButton(context),
           ],
         ),
         body: GestureDetector(

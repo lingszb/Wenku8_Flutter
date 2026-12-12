@@ -6332,7 +6332,7 @@ class _ReaderPageState extends State<ReaderPage>
             ? saved.chapterId == _sourceBook.chapters[_chapter].id
             : saved.chapter == _chapter)) {
       _restorePending = _readerPosition(saved);
-      _restoreAlignStart = _alignIosResumeStart(saved);
+      _restoreAlignStart = false;
     }
   }
 
@@ -6856,7 +6856,7 @@ class _ReaderPageState extends State<ReaderPage>
     _autoLast = null;
     _ready = false;
     _restorePending = position;
-    _restoreAlignStart = _alignIosResumeStart(position);
+    _restoreAlignStart = false;
     _restoreQueued = false;
     _restoring = false;
     _restoreTicket++;
@@ -8017,9 +8017,6 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   bool _restoreAlignStart = false;
-  bool _alignIosResumeStart(ReadingPosition? position) =>
-      LocalPlatform.ios && position?.paragraphIndex != null;
-
   ReadingPosition _resolveContentPosition(ReadingPosition position) {
     final content = _currentContent;
     final coordinates = content?.coordinateMap;
@@ -8070,7 +8067,7 @@ class _ReaderPageState extends State<ReaderPage>
   void _prepareRestore(ReadingPosition position, {bool alignStart = false}) {
     // Rotation/safe-area changes must resume at the saved source sentence,
     // rather than the beginning of a newly packed iOS page.
-    _restoreAlignStart = alignStart || _alignIosResumeStart(position);
+    _restoreAlignStart = alignStart;
     _restorePending = _resolveContentPosition(position);
     _restoreQueued = false;
     _restoring = true;
@@ -8126,7 +8123,7 @@ class _ReaderPageState extends State<ReaderPage>
   double _readerHeaderTop(BuildContext context) {
     final safe = MediaQuery.viewPaddingOf(context).top;
     return math.max(
-      LocalPlatform.ios ? safe : 0,
+      0.0,
       safe + _chromeStatusInset(context) - 6,
     );
   }
@@ -10028,7 +10025,7 @@ class _ReaderPageState extends State<ReaderPage>
                 _readerPreferences.marginBottom +
                 ReaderScrollLocation.extentOf(context) -
                 readerDockBottomPadding(context) -
-                (LocalPlatform.ios ? 0 : readerDockPaintPadding.bottom),
+                readerDockPaintPadding.bottom,
           ),
           reduceMotion: widget.state.reduceMotion,
           onEnable: _enableListeningFollow,
@@ -10464,7 +10461,7 @@ class _ReaderPageState extends State<ReaderPage>
               child: ReaderBrightnessGesture(
                 state: widget.state,
                 onChanged: _applyReaderPreferences,
-                onExitSwipe: LocalPlatform.ios ? _requestExit : null,
+                onExitSwipe: null,
               ),
             ),
           _readerScrollInformation(chapter),
@@ -10485,7 +10482,7 @@ class _ReaderPageState extends State<ReaderPage>
                 0,
                 MediaQuery.paddingOf(context).right,
                 readerDockBottomPadding(context) -
-                    (LocalPlatform.ios ? readerDockPaintPadding.bottom : 0),
+                    0.0,
               ),
               child: Padding(
                 key: const ValueKey('reader-chrome-dock'),
@@ -10872,7 +10869,7 @@ class _ReaderPageState extends State<ReaderPage>
                         chapter + 1 == _sourceBook.chapters.length
                             ? 48 +
                                   prefs.marginBottom +
-                                  (LocalPlatform.ios ? safe.bottom : 0)
+                                  0.0
                             : 12,
                       ),
                       child: chapter + 1 < _sourceBook.chapters.length

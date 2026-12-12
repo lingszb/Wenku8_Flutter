@@ -94,9 +94,6 @@ fabric.properties
 /coverage/
 /.local-samples/
 /android/.gradle/
-/ios/Pods/
-/ios/Flutter/Generated.xcconfig
-/ios/Flutter/flutter_export_environment.sh
 
 # Local QA captures, personal device logs and internal development notes
 .DS_Store
@@ -155,15 +152,8 @@ key.properties
 /test_driver/
 /android/app/src/test/
 /android/app/src/androidTest/
-/ios/*Tests/
 /third_party/libmobi/tests/
 /third_party/juniversalchardet-2.0.4/src/test/
-/ohos/oh_modules/
-/ohos/entry/oh_modules/
-/ohos/.hvigor/
-/ohos/entry/build/
-/ohos/entry/src/main/ets/plugins/GeneratedPluginRegistrant.ets
-/ohos/**/oh-package-lock.json5
 *.hap
 *.hsp
 *.har

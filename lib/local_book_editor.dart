@@ -432,7 +432,7 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
                       key: const ValueKey('local-restore-cover'),
                       compact: true,
                       onPressed: _busy ? null : () => _cover(restore: true),
-                      child: const AppText('恢复封面'),
+                      child: const AppText('恢复原封面'),
                     ),
                 ],
               ),

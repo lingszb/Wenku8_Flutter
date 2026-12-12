@@ -152,29 +152,7 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
   Future<void> _remove({required bool archived}) async {
     final choice = archived
         ? LocalBookRemoval.files
-        : await showJellySheet<LocalBookRemoval>(
-            context: context,
-            reduceMotion: widget.library.reduceMotion,
-            heightFactor: .48,
-            builder: (sheet) => ListView(
-              padding: const EdgeInsets.all(24),
-              children: [
-                const ArchiveSection(title: '移除所选书籍', code: 'LOCAL / REMOVE'),
-                const AppText(
-                  '仅移出保留文件，可从“已移出书架”中恢复。删除本机文件只处理 App 管理的副本，原文件和阅读记录保留。',
-                ),
-                GlassTextButton(
-                  onPressed: () =>
-                      Navigator.pop(sheet, LocalBookRemoval.shelfOnly),
-                  child: const AppText('仅移出书架'),
-                ),
-                GlassTextButton(
-                  onPressed: () => Navigator.pop(sheet, LocalBookRemoval.files),
-                  child: const AppText('同时删除本机文件'),
-                ),
-              ],
-            ),
-          );
+        : await pickRemovalMode(context, widget.library);
     if (!mounted || choice == null) return;
     await _run(() async {
       final ids = _targets.map((b) => b.id).toSet();
