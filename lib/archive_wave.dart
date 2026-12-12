@@ -17,6 +17,7 @@ import 'book_source_badge.dart';
 import 'performance_preferences.dart';
 import 'library_reflow.dart';
 import 'local_book_media.dart';
+import 'reader_handoff_navigation.dart';
 import 'archive_spine_title.dart';
 import 'library_state.dart';
 import 'ui_notifiers.dart';
@@ -855,7 +856,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                     ),
                     const SizedBox(height: 7),
                     Expanded(
-                      child: _LazyArchiveCover(
+                      child: _ShelfCover(
                         book: book,
                         pose: _pose,
                         index: index,
@@ -1059,9 +1060,10 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
   );
 }
 
-/// Keep only the crest and its two neighbours mounted as actual image widgets.
-class _LazyArchiveCover extends StatefulWidget {
-  const _LazyArchiveCover({
+/// Keep the bounded shelf window populated until a reader takes over.
+/// Only the selected face participates in cover flights.
+class _ShelfCover extends StatefulWidget {
+  const _ShelfCover({
     required this.book,
     required this.pose,
     required this.index,
@@ -1077,128 +1079,107 @@ class _LazyArchiveCover extends StatefulWidget {
   final Object heroTag;
   final bool reduced;
   @override
-  State<_LazyArchiveCover> createState() => _LazyArchiveCoverState();
+  State<_ShelfCover> createState() => _ShelfCoverState();
 }
 
-class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
-  bool get _near => (widget.pose.focus.round() - widget.index).abs() <= 1;
-  bool get _warm => (widget.pose.focus.round() - widget.index).abs() <= 2;
+class _ShelfCoverState extends State<_ShelfCover> {
   bool get _focused => widget.pose.focus.round() == widget.index;
-  late bool _lastNear, _lastFocused, _lastWarm;
-  Object? _warming;
+  late bool _selected;
+  ReaderHandoffNavigation? _navigation;
+  bool _reading = false;
+  int _decodeWidth = 0;
+
   @override
   void initState() {
     super.initState();
-    _lastNear = _near;
-    _lastFocused = _focused;
-    _lastWarm = _warm;
+    _selected = _focused;
     widget.pose.addListener(_changed);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _prewarm();
+    final next = ReaderHandoffScope.maybeOf(context);
+    if (_navigation != next) {
+      _navigation?.removeListener(_readerChanged);
+      _navigation = next;
+      next?.addListener(_readerChanged);
+      _reading = next?.hasReader ?? false;
+    }
   }
 
-  void _prewarm() {
-    final book = widget.book;
-    if (!_warm ||
-        book.coverUrl == null ||
-        !book.coverUrl!.startsWith('wenku-local:') ||
-        !TickerMode.valuesOf(context).enabled) {
-      return;
-    }
-    final width = novelCoverDecodeWidth(
-      widget.width,
-      MediaQuery.devicePixelRatioOf(context),
+  void _readerChanged() {
+    final reading = _navigation?.hasReader ?? false;
+    if (!mounted || reading == _reading) return;
+    setState(() {
+      _reading = reading;
+      _selected = _focused;
+    });
+    if (!reading || _decodeWidth <= 0) return;
+    final bytes = LocalBookMedia.peek(widget.book.coverUrl);
+    if (bytes == null) return;
+    final thumbnail = ResizeImage.resizeIfNeeded(
+      _decodeWidth,
+      null,
+      MemoryImage(bytes),
     );
-    final key = (book.id, book.coverUrl, width);
-    if (_warming == key) return;
-    _warming = key;
-    unawaited(() async {
-      try {
-        final bytes = await LocalBookMedia.loadCover(book.coverUrl!);
-        if (!mounted || !_warm || _warming != key) return;
-        // Decode one detent before the face is mounted, at exactly the same
-        // resolution/key as NovelCover. No extra image widgets or tickers.
-        await precacheImage(
-          ResizeImage.resizeIfNeeded(width, null, MemoryImage(bytes)),
-          context,
-          onError: (_, _) {},
-        );
-      } catch (_) {
-        // Visible covers retain their normal error/retry path.
+    // After the Image listener detaches, release only the shelf-sized key.
+    // Preserve live detail art, original bytes and reader illustrations.
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final key = await thumbnail.obtainKey(ImageConfiguration.empty);
+      if (mounted && _reading) {
+        PaintingBinding.instance.imageCache.evict(key, includeLive: false);
       }
-    }());
+    });
   }
 
   @override
-  void didUpdateWidget(_LazyArchiveCover oldWidget) {
+  void didUpdateWidget(_ShelfCover oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.pose != widget.pose) {
       oldWidget.pose.removeListener(_changed);
       widget.pose.addListener(_changed);
     }
-    _lastNear = _near;
-    _lastFocused = _focused;
-    _lastWarm = _warm;
-    _prewarm();
+    _selected = _focused;
   }
 
   void _changed() {
-    if (_warm != _lastWarm) {
-      _lastWarm = _warm;
-      if (_warm) {
-        _prewarm();
-      } else {
-        _warming = null;
-      }
+    if (!_reading && _selected != _focused) {
+      setState(() => _selected = _focused);
     }
-    if (_near == _lastNear && _focused == _lastFocused) return;
-    setState(() {
-      _lastNear = _near;
-      _lastFocused = _focused;
-    });
   }
 
   @override
   void dispose() {
+    _navigation?.removeListener(_readerChanged);
     widget.pose.removeListener(_changed);
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => !_near
-      ? const SizedBox.expand()
-      : Align(
-          alignment: Alignment.topCenter,
-          child: SizedBox(
+  Widget build(BuildContext context) {
+    if (_reading) return const SizedBox.expand();
+    _decodeWidth = novelCoverDecodeWidth(
+      widget.width,
+      MediaQuery.devicePixelRatioOf(context),
+    );
+    return Align(
+      alignment: Alignment.topCenter,
+      child: SizedBox(
+        width: widget.width,
+        height: widget.height,
+        child: HeroMode(
+          enabled: _focused && !widget.reduced,
+          child: NovelCover(
+            widget.book,
             width: widget.width,
             height: widget.height,
-            child: MediaQuery(
-              data: MediaQuery.of(context).copyWith(
-                disableAnimations:
-                    widget.reduced || MediaQuery.disableAnimationsOf(context),
-              ),
-              child: TickerMode(
-                enabled: _near,
-                // Keep the face mounted as focus crosses a detent. Swapping
-                // Hero for a plain cover would restart a partly loaded fade.
-                child: HeroMode(
-                  enabled: _focused,
-                  child: NovelCover(
-                    widget.book,
-                    width: widget.width,
-                    height: widget.height,
-                    heroTag: widget.heroTag,
-                    fadeIn: true,
-                  ),
-                ),
-              ),
-            ),
+            heroTag: widget.reduced ? null : widget.heroTag,
           ),
-        );
+        ),
+      ),
+    );
+  }
 }
 
 class _ArchiveSnapPhysics extends ScrollPhysics {

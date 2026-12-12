@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wenku8_flutter/book_collection_grid.dart';
 import 'package:wenku8_flutter/archive_wave.dart';
+import 'package:wenku8_flutter/app_ui.dart' show NovelCover;
+import 'package:wenku8_flutter/reader_handoff_navigation.dart';
 import 'package:wenku8_flutter/archive_shelf_geometry.dart';
 import 'package:wenku8_flutter/book_collection_mode.dart';
 import 'package:wenku8_flutter/book_collection_view_options.dart';
@@ -28,6 +30,16 @@ const book = Novel(
   ],
 );
 
+class _ReaderVisibility extends ReaderHandoffNavigation {
+  bool _open = false;
+  @override
+  bool get hasReader => _open;
+  void showReader(bool open) {
+    _open = open;
+    notifyListeners();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -50,6 +62,45 @@ void main() {
         previous = point;
       }
     }
+  });
+
+  testWidgets('shelf retains distant covers until a reader opens', (tester) async {
+    final navigation = _ReaderVisibility();
+    addTearDown(navigation.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: ReaderHandoffScope(
+        navigation: navigation,
+        child: Scaffold(
+          body: ArchiveFileCarousel(
+            books: List.generate(6, (i) => Novel(
+              id: i + 1,
+              title: 'Book $i',
+              author: '',
+              genre: '',
+              summary: '',
+              colors: const [Colors.blue, Colors.grey],
+            )),
+            repeatFill: false,
+            reduceMotion: true,
+            onOpen: (_, _) {},
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(NovelCover), findsNWidgets(6));
+    final scroll = tester.state<ScrollableState>(
+      find.byKey(const ValueKey('archive-file-carousel')),
+    );
+    scroll.position.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(find.byType(NovelCover), findsNWidgets(6));
+    navigation.showReader(true);
+    await tester.pump();
+    expect(find.byType(NovelCover), findsNothing);
+    navigation.showReader(false);
+    await tester.pump();
+    expect(find.byType(NovelCover), findsNWidgets(6));
   });
 
   test('adaptive shelf counts keep legacy custom settings', () {
