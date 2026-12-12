@@ -206,6 +206,8 @@ void main() {
         home: LocalLibraryPage(books: books, state: library, onOpen: (_, _) {}),
       ),
     );
+    expect(find.text('正在整理本地书库'), findsNothing);
+    expect(find.text(BatchBooks.first.title), findsWidgets);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('local-import-book')), findsOneWidget);
     final organizer = find.byKey(const ValueKey('local-batch-organizer'));

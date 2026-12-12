@@ -52,75 +52,52 @@ Future<void> main() async {
   TouchSamplingPolicy(binding);
   // Do not hold the first frame while Android is applying window insets.
   unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
-  // Android can remove its splash as soon as this lightweight frame lands.
-  // Library and plugin initialization must not gate the first visible surface.
-  runApp(StartupSurface(load: _loadApplication));
-}
-
-class StartupSurface extends StatefulWidget {
-  const StartupSurface({super.key, required this.load});
-  final Future<Widget> Function() load;
-
-  @override
-  State<StartupSurface> createState() => _StartupSurfaceState();
-}
-
-class _StartupSurfaceState extends State<StartupSurface> {
-  late final _app = Future<Widget>.sync(widget.load);
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<Widget>(
-    future: _app,
-    builder: (context, snapshot) {
-      if (snapshot.data case final app?) return app;
-      final dark = MediaQuery.platformBrightnessOf(context) == Brightness.dark;
-      final ink = dark ? const Color(0xffeee9dd) : const Color(0xff343732);
-      return Directionality(
-        textDirection: TextDirection.ltr,
-        child: ColoredBox(
-          color: dark ? const Color(0xff202220) : const Color(0xfff6f3ec),
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('纸间', style: TextStyle(color: ink, fontSize: 28, letterSpacing: 6)),
-                  const SizedBox(height: 16),
-                  Text(
-                    snapshot.hasError
-                        ? '启动未完成，请重新打开应用。若仍失败，请检查存储空间。'
-                        : '正在打开书库…',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: ink, fontSize: 14),
-                  ),
-                ],
-              ),
-            ),
-          ),
+  try {
+    runApp(await _loadApplication());
+  } catch (error, stack) {
+    // Keep initialization failures visible without exposing local paths.
+    debugPrint('Startup failed (${error.runtimeType})\n$stack');
+    runApp(const MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: Text('启动未完成，请检查存储空间后重新打开应用。'),
         ),
-      );
-    },
-  );
+      ),
+    ));
+  }
 }
 
 Future<Widget> _loadApplication() async {
-  final binding = WidgetsBinding.instance;
+  // Preference recovery must finish before reading the library. After that,
+  // the independent services can prepare alongside the book index.
   final state = await LibraryState.load();
-  if (state.appPalette.source == AppPaletteSource.system ||
-      !state.appPalette.themedIcon) {
-    await state.refreshSystemPalette();
-  }
-  if (chineseLocale(
-        state.language.locale ?? binding.platformDispatcher.locale,
-      ).countryCode !=
-      'CN') {
-    await ChineseText.prepare();
-  }
-  await state.loadFonts();
   final network = NetworkStatus();
   unawaited(network.start().catchError((Object _) {}));
-  if (state.performance.needsRuntimeEffects) await NativeEffects.prepare();
+  final customSpeech = LocalPlatform.listening ? CustomSpeechSettings() : null;
+  Future<SpeechAudioCache?> prepareAudio() async {
+    if (customSpeech == null) return null;
+    await customSpeech.load();
+    return SpeechAudioCache.forApp(customSpeech: customSpeech, network: network);
+  }
+
+  final (repository, audio, prefs, _) = await (
+    LocalPlatform.fileActions
+        ? openApplicationLibrary(network: network)
+        : Future<NovelRepository>.value(const DemoNovelRepository()),
+    prepareAudio(),
+    SharedPreferences.getInstance(),
+    Future.wait<void>([
+      state.loadFonts(),
+      if (state.appPalette.source == AppPaletteSource.system ||
+          !state.appPalette.themedIcon)
+        state.refreshSystemPalette(),
+      if (chineseLocale(
+            state.language.locale ?? WidgetsBinding.instance.platformDispatcher.locale,
+          ).countryCode != 'CN')
+        ChineseText.prepare(),
+      if (state.performance.needsRuntimeEffects) NativeEffects.prepare(),
+    ]),
+  ).wait;
   final brightness = switch (state.theme) {
     ThemeMode.light => Brightness.light,
     ThemeMode.dark => Brightness.dark,
@@ -128,9 +105,6 @@ Future<Widget> _loadApplication() async {
       WidgetsBinding.instance.platformDispatcher.platformBrightness,
   };
   SystemChrome.setSystemUIOverlayStyle(novelSystemUiStyle(brightness));
-  final repository = LocalPlatform.fileActions
-      ? await openApplicationLibrary(network: network)
-      : const DemoNovelRepository();
   if (repository is OfflineNovelRepository) {
     ReaderIllustrationCache.shared.offlineReader =
         repository.cache.readIllustration;
@@ -151,17 +125,12 @@ Future<Widget> _loadApplication() async {
           : null;
     };
   }
-  final customSpeech = LocalPlatform.listening ? CustomSpeechSettings() : null;
-  await customSpeech?.load();
-  final listening = LocalPlatform.listening
+  final listening = audio != null
       ? ListeningController(
           repository: repository,
-          audio: await SpeechAudioCache.forApp(
-            customSpeech: customSpeech,
-            network: network,
-          ),
+          audio: audio,
           customSpeech: customSpeech,
-          store: ListeningStore(await SharedPreferences.getInstance()),
+          store: ListeningStore(prefs),
           outputFactory: createListeningOutput,
         )
       : null;
@@ -171,17 +140,17 @@ Future<Widget> _loadApplication() async {
     listening: listening,
     network: network,
     updates: defaultTargetPlatform == TargetPlatform.android
-        ? AppUpdates(preferences: await SharedPreferences.getInstance())
+        ? AppUpdates(preferences: prefs)
         : LocalPlatform.ios
         ? AppUpdates(
-            preferences: await SharedPreferences.getInstance(),
+            preferences: prefs,
             platform: IOSUpdatePlatform(),
             packageUpdates: false,
             notificationAssetExtension: '.ipa',
           )
         : LocalPlatform.harmony
         ? AppUpdates(
-            preferences: await SharedPreferences.getInstance(),
+            preferences: prefs,
             platform: HarmonyUpdatePlatform(),
             packageUpdates: false,
             notificationAssetExtension: '.hap',

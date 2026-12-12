@@ -2178,10 +2178,12 @@ Future<_LocalLibrarySnapshot> _loadLocalLibrary(String path) async {
     );
     if (id == null || !isLocalBook(id)) continue;
     try {
+      // This scan runs in the metadata isolate. Avoid dispatching length,
+      // open, read and close through separate futures for every small record.
       final metadata = File('${entity.path}/book.json');
-      if (await metadata.length() > _maxBookRecordBytes) continue;
+      if (metadata.lengthSync() > _maxBookRecordBytes) continue;
       final map =
-          jsonDecode(await metadata.readAsString()) as Map<String, dynamic>;
+          jsonDecode(metadata.readAsStringSync()) as Map<String, dynamic>;
       final novel = Novel.fromSnapshot(Map<String, dynamic>.from(map['novel']));
       if (novel.id != id) continue;
       final chapters = (map['chapters'] as List)
