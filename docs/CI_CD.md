@@ -15,7 +15,7 @@
 
 测试只覆盖当前已有的回归场景，不代表设备 E2E、性能或全部阅读行为已经自动化。新增公开测试需更新 `.gitignore` 的明确允许项与 `tools/public-source-files.txt`；清单登记的 `test/**/*_test.dart` 仍接受敏感内容检查。
 
-`pubspec.yaml`、`lib/updates/app_updates.dart` 的版本常量和 `CHANGELOG.md` 的版本章节必须同步修改；当前四项门禁不校验三者一致，普通 PR 只改其中一处仍可能通过，合并前需人工确认。
+运行 `python3 tools/check_project_docs.py` 检查项目技能入口、索引、相对链接和版本元数据。Flutter 测试 `test/fork_release_update_test.dart` 另行对照最新 CHANGELOG 与应用内「本版更新」。这两项检查不比较上一安装包的签名与构建号。
 
 构建使用 Ubuntu 24.04、JDK 17、Flutter 3.47.9、Android API 36、Build Tools 36、CMake 3.22.1。Gradle 8.14 华为镜像保留 SHA256 校验。本地其他 Maven 镜像不自动继承到 GitHub Runner。
 
@@ -59,7 +59,13 @@ gh workflow run fork-release.yml --repo lingszb/Wenku8_Flutter --ref master
 
 ### 正式发版
 
-本 fork 的正式版本从 `v0.1.0`（`0.1.0+1`）起算，后续沿用同一版本序列，例如 `v0.1.1`（`0.1.1+2`）。发版 PR 同步更新 `pubspec.yaml`、`lib/updates/app_updates.dart` 的版本常量和 `CHANGELOG.md` 的对应章节。Android `versionCode` 必须高于上一正式版本。普通功能 PR 和预览构建沿用当前源码版本。
+版本交付按渠道记录上一包的版本名、构建号和签名。普通开发提交、纯文档或技能修改、同一候选的 CI 重跑不递增。新一轮可交付测试版递增构建号；新功能版本同时提升版本名和构建号。正式发行的构建号须高于上一正式版，发布前复核候选包。
+
+同步核对 `pubspec.yaml`、`lib/updates/app_updates.dart`、`CHANGELOG.md` 和 `lib/updates/current_release_content.dart`。同版本名复用最新章节，按实际变化更新说明。Actions 运行编号不等于 APK 的 versionCode。
+
+分别校验 ZIP 与解压出的 APK，比较上一同渠道 APK 的应用 ID、签名证书 SHA-256 和构建号。临时 Debug 证书变化时不能覆盖安装。若需连续覆盖测试，应另行配置受保护的固定测试签名，与正式密钥隔离，不向 PR 暴露凭据。当前预览流程仍使用临时证书。
+
+正式发行步骤
 
 1. 发版 PR 通过四项门禁并合入 `master` 后，核对远端主线与待发布提交。手动运行 `Android Release` 生成候选签名 APK，并确认 Actions run 的提交就是待打 Tag 的提交。
 2. 将候选签名产物中的 `signing-certificate-sha256.txt` 与该 fork 上一正式版本的同名文件比较，同时确认该指纹与 `ANDROID_SIGNING_CERT_SHA256` 一致。上一版缺少指纹文件时，用 `apksigner verify --print-certs` 从上一版正式 APK 读取。出现差异或无法核实时暂停发版，先核实证书和候选产物来源。

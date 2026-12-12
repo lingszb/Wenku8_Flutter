@@ -18,5 +18,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Validate project guides, skills and version metadata
+        run: python3 tools/check_project_docs.py
       - name: Validate the exact public source commit
         run: python3 tools/check_public_source.py --revision "$(git rev-parse HEAD)"

@@ -28,3 +28,7 @@ description: 修改本地 TXT/EPUB 文件选择、Android 文件夹扫描、导�
 - 扫描改动优先运行 `flutter test test/local_scan_test.dart --no-pub`；解析改动选择小型可分发样本，覆盖本次涉及的编码、章节规则、EPUB 锚点 / 资源与错误路径。
 - 状态变化核对重复导入、失败重试、原文件保留和进度兼容，结合 `local-library-integrity`；排版变化结合 `reader-rendering`。
 - 系统文件选择器、持久授权、撤权、重启和真实存储行为属于设备验收，未获许可不得执行。报告 Dart 回归、构建与设备验证各自的结果和缺口。
+
+## 批处理与回读
+
+按[导入指南](../../../docs/IMPORT_PIPELINE.md)验证跨批次章节偏移、EPUB 尾图与关联源回读。运行 `flutter test test/epub_parsing_test.dart test/local_book_batch_test.dart --no-pub`。记录同样本吞吐、峰值内存和失败数，区分记录已可见与正文可读。

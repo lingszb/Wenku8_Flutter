@@ -29,3 +29,7 @@ description: 修改阅读器分页/滚动、横竖排、字体段落、翻页、
 - 性能结论需对应测量对象与模式。CI 耗时不能证明帧率或流畅度；无设备测量时不声明性能验收通过。
 
 交付时报告源坐标兼容、受影响模式、缓存变化、测试结果和待授权的设备验证。
+
+## 曲面与插图回归
+
+按[纸页翻动](../../../docs/PAPER_TURN.md)追踪 `lib/reader_paged_view.dart`、`lib/reader_spine_turn.dart` 和 `lib/reader_paper_geometry.dart`。中断、反向和回弹时检查正反面接缝、旧快照释放时机与终帧衔接。核对 `lib/reader_illustrations.dart` 当前页优先、相邻预取去重、返回前台后的恢复。运行 `flutter test test/reader_image_pagination_test.dart --no-pub`，另列待实测闪烁和帧耗时。

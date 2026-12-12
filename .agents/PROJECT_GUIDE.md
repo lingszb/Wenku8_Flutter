@@ -16,7 +16,7 @@
 
 - Use Simplified Chinese for collaboration; preserve original code, commands, API names and diagnostics. On this Windows workspace prefer PowerShell 7 and native tools; verify actual tool paths and versions rather than copying historical machine settings.
 - Before edits, run `git status --short`. Preserve existing changes and keep the patch within the requested scope. Reuse current code and dependencies; do not add speculative abstractions, compatibility layers or unrelated upgrades.
-- Do not change package identity, signing identity, versions, update sources, dependencies or persisted formats unless requested. Preserve file grants, validation, accessibility, failure reporting and user-data recovery. Change version fields (`pubspec.yaml`, `lib/updates/app_updates.dart`, `CHANGELOG.md`) together and only in a release task; ordinary feature PRs do not bump versions. The current PR gates do not enforce this consistency, so confirm it manually before merging.
+- Preserve package and signing identity, update sources, dependencies, persisted formats, file grants and recovery unless a change is requested. Follow [version and delivery rules](../docs/CI_CD.md) for each new test delivery or release. Check pubspec, app version constants, CHANGELOG and in-app notes together. The Flutter suite checks consistency. Compare the actual build number and signing fingerprint with the previous delivery separately. Documentation, skill edits and routine development commits do not bump versions.
 - Start documentation discovery at [the documentation index](../docs/README.md). It separates current guides, upstream references and archived PR records. Historical checks and feature descriptions do not establish current behavior or permission to repeat device operations.
 - Follow the documentation lifecycle in that index: extract lasting conclusions into the current guide, archive dated implementation evidence, update callers when moving paths, and register exact public paths. Never weaken the source gate to publish local material.
 - Keep common rules here and task-specific procedures in [the skill index](skills/README.md). Local `AGENTS.md` remains a local entrypoint; do not treat its availability as guaranteed in public clones or child worktrees. The main agent must pass applicable local constraints to child agents.
@@ -51,7 +51,11 @@
 
 | Change touches | Skill |
 | --- | --- |
-| Widgets, responsive layouts, typography, shelf, animations | [flutter-ui-regression](skills/flutter-ui-regression/SKILL.md) |
+| Baselines, profiling, memory and frame timing | [performance-profiling](skills/performance-profiling/SKILL.md) |
+| Shelf geometry, cover lifetime and motion | [bookshelf-rendering](skills/bookshelf-rendering/SKILL.md) |
+| Icon artwork and motion | [icon-motion-design](skills/icon-motion-design/SKILL.md) |
+| Authorized emulator setup | [wenku8-android-emulators](skills/wenku8-android-emulators/SKILL.md) |
+| Startup, responsive layouts, typography and widgets | [flutter-ui-regression](skills/flutter-ui-regression/SKILL.md) |
 | Categories, series, IDs, collection state, saved reading state | [local-library-integrity](skills/local-library-integrity/SKILL.md) |
 | Flutter/Gradle toolchain, Actions, APK artifacts, signing | [android-build-ci](skills/android-build-ci/SKILL.md) |
 | Public export, missing upstream code, assets, licenses | [source-boundary-audit](skills/source-boundary-audit/SKILL.md) |
@@ -72,7 +76,7 @@ Read **more than one skill** if a change crosses those boundaries.
    flutter analyze lib test --no-fatal-infos
    flutter test --no-pub
    ```
-   On committed source, the CI policy runs `python3 tools/check_public_source.py --revision "$(git rev-parse HEAD)"`. The Android job also builds an ARM64 Debug APK and uploads an Artifact. See [`docs/CI_CD.md`](../docs/CI_CD.md).
+   Run `python3 tools/check_project_docs.py` for skills and documentation. On committed source, the CI policy runs `python3 tools/check_public_source.py --revision "$(git rev-parse HEAD)"`. The Android job also builds an ARM64 Debug APK and uploads an Artifact. See [`docs/CI_CD.md`](../docs/CI_CD.md).
 5. For UI or data changes, define **manual** Android verification: narrow screens, real fonts, TXT/EPUB fixtures, saved state across restart, and offline behavior as applicable. Execute device checks only within the authorization above. Do not call a green CI badge a device UI pass.
 6. In the PR, state changed files, risk to user data, checks actually run, missing checks and follow-up. Never merge or publish a release without explicit instruction.
 

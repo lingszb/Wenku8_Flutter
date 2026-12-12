@@ -6,6 +6,10 @@
 
 | 文档 | 用途 |
 | --- | --- |
+| [性能对照](PERFORMANCE.md) | 启动、导入、阅读、书架的样本与测量口径 |
+| [立体书架](BOOKSHELF.md) | 几何、动效与缩略图生命周期 |
+| [本地导入](IMPORT_PIPELINE.md) | 批处理、章节回读与整理 |
+| [直接启动](STARTUP.md) | 初始化顺序、首帧与异常恢复 |
 | [阅读性能与书架探索](READER_PERFORMANCE.md) | 优化范围、对照方法与进度 |
 | [纸页翻动优化 PRD](PAPER_TURN.md) | 动效范围、进度与验收 |
 | [SOURCE_BUILD.md](SOURCE_BUILD.md) | Android 构建、当前 Fork 范围和已知限制；新任务先读 |

@@ -1,6 +1,6 @@
 ---
 name: flutter-ui-regression
-description: 修改 Flutter 控件、字体、书架、响应式布局、触控区域、主题和动效，或排查 RenderFlex、裁切与文字溢出时使用；只读设计讨论无需执行验证流程。
+description: 修改启动首帧、批量管理页面、Flutter 控件、字体、书架、响应式布局、触控区域、主题和动效，或排查 RenderFlex、裁切与文字溢出时使用；只读设计讨论无需执行验证流程。
 ---
 
 # Flutter 布局与交互回归
@@ -23,3 +23,7 @@ description: 修改 Flutter 控件、字体、书架、响应式布局、触控�
 4. 字体回退、系统输入、实际动效和手势仍需设备验收，但必须遵守用户授权。没有设备许可时不点击或自动化操作模拟器，明确保留视觉 / 交互未验证项。
 
 交付时说明约束成因、保留的设计行为、已测 viewport 与状态、静态 / Widget 结果和设备验收缺口。分析或编译通过不能作为无溢出、动效正确的证明。
+
+## 启动与书架
+
+按[启动指南](../../../docs/STARTUP.md)核对首帧、继续阅读开关和异常恢复，运行 `flutter test test/startup_reader_test.dart test/book_display_test.dart --no-pub`。批量页检查窄屏大字下任务切换、选择计数、底部操作与系统安全区，运行 `flutter test test/local_book_batch_test.dart --no-pub`。立体书架动效另读[书架渲染](../bookshelf-rendering/SKILL.md)。

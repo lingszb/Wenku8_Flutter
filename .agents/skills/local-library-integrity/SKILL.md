@@ -1,6 +1,6 @@
 ---
 name: local-library-integrity
-description: 修改本地分类、作者/标签/系列分组、书架筛选、合订/解散、书籍 ID、偏好、进度、书签或备份等持久状态时使用。
+description: 修改正则合并推荐、番外识别、本地分类、作者/标签/系列分组、书架筛选、合订/解散、书籍 ID、偏好、进度、书签或备份等持久状态时使用。
 ---
 
 # 本地书库与持久状态完整性
@@ -25,3 +25,7 @@ description: 修改本地分类、作者/标签/系列分组、书架筛选、�
 5. 删除手动分组或移除合订展示项不得隐式删除原书、进度或书签。回归使用合成状态 / 可分发样本，真实用户书库和设备重启测试需另行授权。
 
 交付时说明存储契约影响、源文件保护、相关测试和未验证的迁移 / 设备行为。UI 几何变化结合 `flutter-ui-regression`，导入变化结合 `book-import-pipeline`。
+
+## 番外推荐与合订
+
+沿 `lib/local_import_groups.dart`、`lib/local_import_review.dart` 到 `lib/local_book_batch_page.dart` 核对候选和确认动作。正则模式需主动选择，匹配只给出建议。覆盖缺系列番外、同名不同作者、冲突系列、取消和重复确认。运行 `flutter test test/local_book_batch_test.dart --no-pub`，确认预览与取消不改变原书和阅读进度。

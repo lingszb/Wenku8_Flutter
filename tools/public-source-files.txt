@@ -1051,3 +1051,10 @@ assets/icons/randomRead.svg
 assets/icons/randomRead-active.svg
 
 test/bookshelf_migration_test.dart
+.agents/skills/bookshelf-rendering/SKILL.md
+.agents/skills/performance-profiling/SKILL.md
+docs/BOOKSHELF.md
+docs/IMPORT_PIPELINE.md
+docs/PERFORMANCE.md
+docs/STARTUP.md
+tools/check_project_docs.py

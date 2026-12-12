@@ -22,7 +22,7 @@ flutter run -d <device-id>
 - Android 支持授权文件夹递归扫描及主共享存储扫描，发现 TXT / EPUB 后勾选导入；仍不支持其他格式转换。扫描范围、权限和限制见下方说明。
 - Android 自定义语音已支持 Microsoft SSML 和 OpenAI Speech，配置、安全存储与验证边界见 [CUSTOM_SPEECH.md](CUSTOM_SPEECH.md)。局域网同步、声音增强和高级格式转换仍不可用，不伪装为已实现。
 - 批量整理提供搜索与选择、分类移动、系列分卷合订及排序、移出书架与恢复、删除 App 管理副本，以及封面、旧 EPUB 排版和重复资源维护。报告图片导出仍受限；基础报告显示实际已有统计。
-- 缺失曲面翻页求解器使用平面投影回退；保留现有页面快照与翻页调用接口。
+- 纸页翻动通过 `lib/reader_paper_geometry.dart` 建立曲面网格，由 `lib/reader_spine_turn.dart` 绘制正反面和阴影。中断、回弹和快照衔接见[翻页验收](PAPER_TURN.md)。
 - 纪念与摘录主题已使用四张四季背景，预览与 PNG 导出共用确定性回退；见 [SEASONAL_ART.md](SEASONAL_ART.md)。这不代表完整统计报告编辑 / 导出已恢复。
 - SkSL 使用固定采样回退，Impeller 保留原有着色器导数路径。
 - 移除缺失 DOC 转换器留下、没有源码引用且阻断 API 24 dex 构建的 POI 依赖；未提高最低 Android 版本。

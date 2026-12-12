@@ -136,6 +136,7 @@ key.properties
 !/tools/sign_fork_release.py
 !/tools/test_prepare_release.py
 !/tools/check_public_source.py
+!/tools/check_project_docs.py
 !/tools/test_public_source_policy.py
 !/tools/public-source-files.txt
 !/tools/create_update_fixtures.py
