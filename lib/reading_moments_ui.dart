@@ -222,59 +222,16 @@ class _ReadingMomentDialogState extends State<ReadingMomentDialog>
     super.dispose();
   }
 
-  Widget _fileActions(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final scheme = Theme.of(context).colorScheme;
-      final textSize = MediaQuery.textScalerOf(context).scale(14);
-      final icons = constraints.maxWidth >= 300 && textSize <= 17;
-      final vertical =
-          constraints.maxWidth < textSize * 8 + 66 + (icons ? 50 : 0) ||
-          (LocalPlatform.harmony &&
-              constraints.maxWidth < GallerySaveButton.minimumWidth * 2 + 10);
-      Widget label(String value, IconData icon) => Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icons) ...[ArchiveIcon(icon, size: 17), const SizedBox(width: 8)],
-          AppText(value, style: const TextStyle(fontSize: 14)),
-        ],
-      );
-      Widget saveLabel(VoidCallback? onPressed) => GlassTextButton(
-        key: const ValueKey('reading-moment-save'),
-        onPressed: onPressed,
-        child: label('保存图片', CupertinoIcons.arrow_down_to_line),
-      );
-      final save = LocalPlatform.harmony && _reveal.value < 1
-          ? saveLabel(null)
-          : GallerySaveButton(
-              enabled: !_exporting,
-              foreground: scheme.surface,
-              background: scheme.onSurface,
-              onSave: (token) =>
-                  _export(share: false, authorizationToken: token),
-              onError: (error) => setState(() {
-                _failedExport = true;
-                _feedback = gallerySaveFailureMessage(error);
-              }),
-              builder: saveLabel,
-            );
-      final share = GlassTextButton(
-        key: const ValueKey('reading-moment-share'),
-        onPressed: _exporting ? null : () => _export(share: true),
-        child: label(_exporting ? '正在生成' : '分享', CupertinoIcons.share),
-      );
-      return vertical
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [save, const SizedBox(height: 6), share],
-            )
-          : Row(
-              children: [
-                Expanded(child: save),
-                const SizedBox(width: 10),
-                Expanded(child: share),
-              ],
-            );
-    },
+  Widget _fileActions(BuildContext context) => ImageExportActions(
+    busy: _exporting,
+    saveKey: const ValueKey('reading-moment-save'),
+    shareKey: const ValueKey('reading-moment-share'),
+    onSave: (token) => _export(share: false, authorizationToken: token),
+    onShare: () => _export(share: true),
+    onError: (error) => setState(() {
+      _failedExport = true;
+      _feedback = gallerySaveFailureMessage(error);
+    }),
   );
 
   @override

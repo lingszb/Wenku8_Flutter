@@ -352,8 +352,8 @@ class _CategoryListSheetState extends State<_CategoryListSheet> {
               const SizedBox(height: 12),
               for (final choice in const {
                 '_authors': '按作者分类',
-                '_tags': '按标签分类',
                 '_series': '按系列分类',
+                '_tags': '按标签分类',
               }.entries)
                 GlassTextButton(
                   key: ValueKey(
@@ -367,6 +367,13 @@ class _CategoryListSheetState extends State<_CategoryListSheet> {
             ArchiveSection(
               title: widget.assignment ? '自定义分类' : '全部与自定义分类',
               code: 'LIBRARY / CUSTOM',
+            ),
+            const SizedBox(height: 12),
+            GlassPillButton(
+              key: const ValueKey('category-create'),
+              icon: CupertinoIcons.plus,
+              label: '新建自定义分类',
+              onPressed: _busy ? null : _editCategory,
             ),
             const SizedBox(height: 12),
             if (!widget.assignment)
@@ -396,15 +403,6 @@ class _CategoryListSheetState extends State<_CategoryListSheet> {
             ),
           );
         },
-        footer: Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: GlassPillButton(
-            key: const ValueKey('category-create'),
-            icon: CupertinoIcons.plus,
-            label: '新建自定义分类',
-            onPressed: _busy ? null : _editCategory,
-          ),
-        ),
       );
     },
   );

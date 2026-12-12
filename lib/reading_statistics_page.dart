@@ -346,40 +346,7 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
       : '近 $_period 天';
 
   Future<void> _chooseRange() async {
-    final selection = await showJellySheet<int>(
-      context: context,
-      reduceMotion: widget.state.reduceMotion,
-      builder: (sheet) => Padding(
-        padding: const EdgeInsets.fromLTRB(24, 10, 24, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const ArchiveSection(title: '统计日期', code: 'READING / DATE RANGE'),
-            if (_range.custom) ...[
-              const SizedBox(height: 12),
-              AppText(_rangeCaption, style: _muted(sheet)),
-            ],
-            const SizedBox(height: 14),
-            for (final (index, period) in const [7, 30, 90, 365].indexed)
-              GlassMenuItem(
-                key: ValueKey('statistics-period-$period'),
-                order: index,
-                label: '近 $period 天',
-                selected: !_range.custom && _range.period == period,
-                onPressed: () => Navigator.pop(sheet, period),
-              ),
-            GlassMenuItem(
-              key: const ValueKey('statistics-custom-range'),
-              order: 4,
-              label: '自定义日期',
-              selected: _range.custom,
-              onPressed: () => Navigator.pop(sheet, 0),
-            ),
-          ],
-        ),
-      ),
-    );
+    final selection = await pickReadingPeriod(context, _range, _rangeCaption, widget.state.reduceMotion);
     if (!mounted || selection == null) return;
     if (selection == 0) {
       await _customRange();
@@ -701,6 +668,10 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
           const SizedBox(height: 24),
           if (_hasDays)
             _Metrics([
+              if (data.analysis.pagesRead case final pages?)
+                _Metric('阅读页数', '$pages', '页'),
+              if (data.analysis.wordsRead case final words?)
+                _Metric('阅读字数', '$words', '字'),
               _Metric('活跃天数', '${data.activeDays}', '天'),
               if (_hasBreadth) _Metric('读过的书', '${data.periodBooks}', '本'),
               _Metric('日均阅读', '${data.averageSeconds ~/ 60}', '分钟'),

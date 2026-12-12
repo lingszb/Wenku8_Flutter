@@ -6,6 +6,7 @@ import 'app_ui.dart';
 import 'library_state.dart';
 import 'local_books.dart';
 import 'local_import_batch.dart';
+import 'local_import_groups.dart';
 import 'local_library_preferences.dart';
 import 'local_series_actions.dart';
 import 'local_series_editor.dart';
@@ -28,7 +29,22 @@ class LocalImportReview extends StatefulWidget {
 }
 
 class _LocalImportReviewState extends State<LocalImportReview> {
-  late final _groups = localImportGroups(widget.books, widget.report.bookIds);
+  bool _regex = false;
+  late List<LocalImportGroup> _groups =
+      localImportGroups(widget.books, widget.report.bookIds);
+
+  void _changeMode(bool regex) {
+    if (_busy || _regex == regex) return;
+    setState(() {
+      _regex = regex;
+      _selected.clear();
+      _errors.clear();
+      _groups = regex
+          ? suggestSupplementGroups(widget.books, widget.report.bookIds)
+          : localImportGroups(widget.books, widget.report.bookIds);
+    });
+  }
+
   late final _selected = {
     for (final g in _groups)
       if (!g.needsTarget) g.seed,
@@ -41,10 +57,14 @@ class _LocalImportReviewState extends State<LocalImportReview> {
     final result = await pushNovelPage<LocalSeriesEditResult>(
       context,
       LocalSeriesEditor(
-        book: widget.books.book(group.seed)!,
+        book: widget.books.book(
+          _regex ? group.targetId ?? group.seed : group.seed,
+        )!,
         books: widget.books,
         library: widget.library,
-        suggested: true,
+        suggested: !_regex,
+        initialIds: _regex ? group.volumes.map((v) => v.bookId).toList() : null,
+        initialTitle: _regex ? group.title : null,
       ),
       reduceMotion: widget.library.reduceMotion,
     );
@@ -137,8 +157,36 @@ class _LocalImportReviewState extends State<LocalImportReview> {
                   MediaQuery.paddingOf(context).bottom + 32,
                 ),
                 children: [
+                  if (widget.mergeOnly) ...[
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final mode in [false, true])
+                          ChoiceChip(
+                            label: Text(mode ? '书名正则匹配' : '同系列'),
+                            selected: _regex == mode,
+                            showCheckmark: false,
+                            onSelected: _busy || _done.isNotEmpty || _errors.isNotEmpty
+                                ? null
+                                : (_) => _changeMode(mode),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      _regex
+                          ? '按书名中的番外、外传、短篇、特典或 SS 等标记查找正篇。疑似匹配需手动勾选。'
+                          : '缺少系列信息的番外，可切换到书名正则匹配。',
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                    const SizedBox(height: 16),
+                  ],
                   AppText(
-                    widget.mergeOnly
+                    _regex
+                        ? (_groups.isEmpty
+                              ? '未找到疑似合并项，请同时选择正篇和番外。'
+                              : '找到 ${_groups.length} 组疑似合并项')
+                        : widget.mergeOnly
                         ? (_groups.isEmpty
                               ? '没有找到可合并的同系列分卷'
                               : '找到 ${_groups.length} 组同系列分卷')
@@ -147,10 +195,11 @@ class _LocalImportReviewState extends State<LocalImportReview> {
                   ),
                   if (_groups.isNotEmpty) ...[
                     const SizedBox(height: 24),
-                    const ArchiveSection(
-                      title: '同系列分卷',
-                      code: 'REVIEW / MERGE',
-                    ),
+                    if (!widget.mergeOnly)
+                      const ArchiveSection(
+                        title: '同系列分卷',
+                        code: 'REVIEW / MERGE',
+                      ),
                     const SizedBox(height: 12),
                     const AppText(
                       '确认后合并为一本书，也可以保留各卷独立显示。',
@@ -201,6 +250,11 @@ class _LocalImportReviewState extends State<LocalImportReview> {
                                     ),
                                 ],
                               ),
+                              if (_regex)
+                                Text(
+                                  '疑似匹配 · ${widget.books.book(group.seed)?.author ?? ''}',
+                                  style: Theme.of(context).textTheme.labelMedium,
+                                ),
                               const SizedBox(height: 12),
                               AppText(
                                 '${group.volumes.length} 卷${group.targetId == null ? '' : ' · 加入已有合订本'}',
@@ -215,7 +269,9 @@ class _LocalImportReviewState extends State<LocalImportReview> {
                                 Padding(
                                   padding: const EdgeInsets.only(bottom: 6),
                                   child: AppText(
-                                    '${volume.title} · ${widget.books.book(volume.bookId)!.title}',
+                                    _regex
+                                        ? widget.books.book(volume.bookId)!.title
+                                        : '${volume.title} · ${widget.books.book(volume.bookId)!.title}',
                                     style: const TextStyle(
                                       fontSize: 13,
                                       height: 1.6,

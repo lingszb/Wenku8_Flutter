@@ -24,9 +24,7 @@ class NetworkStatus extends ValueNotifier<NetworkReachability> {
     if (_disposed ||
         _subscription != null ||
         kIsWeb ||
-        (defaultTargetPlatform != TargetPlatform.android &&
-            defaultTargetPlatform != TargetPlatform.iOS &&
-            defaultTargetPlatform.name != 'ohos')) {
+        (defaultTargetPlatform != TargetPlatform.android)) {
       return;
     }
     _subscription = events.receiveBroadcastStream().listen(

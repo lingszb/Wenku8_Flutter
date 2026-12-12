@@ -1,3 +1,5 @@
+import 'local_import_groups.dart';
+import 'local_import_batch.dart' show LocalImportGroup;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
@@ -29,12 +31,14 @@ class LocalSeriesEditor extends StatefulWidget {
     required this.library,
     this.suggested = false,
     this.initialIds,
+    this.initialTitle,
   });
   final Novel book;
   final LocalBookStore books;
   final LibraryState library;
   final bool suggested;
   final List<int>? initialIds;
+  final String? initialTitle;
   @override
   State<LocalSeriesEditor> createState() => _LocalSeriesEditorState();
 }
@@ -62,6 +66,7 @@ class _LocalSeriesEditorState extends State<LocalSeriesEditor> {
       current ?? suggested,
       related: widget.initialIds == null ? related : const [],
     );
+    if (widget.initialTitle case final title?) _title.text = title;
     if (widget.initialIds case final ids?) {
       for (final id in ids) {
         final owner = widget.books.seriesFor(id);
@@ -449,9 +454,60 @@ class _LocalSeriesEditorState extends State<LocalSeriesEditor> {
     );
   }
 
+  Future<void> _matchTitle() async {
+    final id = widget.book.id;
+    final groups = suggestSupplementGroups(widget.books, [
+      for (final book in widget.books.books)
+        if (widget.library.localBookVisible(book.id)) book.id,
+    ]).where((g) => g.targetId == id || g.volumes.any((v) => v.bookId == id)).toList();
+    if (groups.isEmpty) {
+      showNovelFeedback(context, '未找到疑似合并项，请检查正篇和番外的书名与作者');
+      return;
+    }
+    final group = await showJellySheet<LocalImportGroup>(
+      context: context,
+      reduceMotion: widget.library.reduceMotion,
+      builder: (sheet) => ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          const ArchiveSection(title: '书名正则匹配', code: 'LOCAL / SERIES'),
+          const AppText('选择一组替换当前草稿，核对卷序并保存后才会合并。'),
+          for (final g in groups)
+            GlassTextButton(
+              onPressed: () => Navigator.pop(sheet, g),
+              child: AppText(g.volumes.map((v) => widget.books.book(v.bookId)?.title ?? v.title).join(' · ')),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || group == null) return;
+    final target = group.targetId;
+    final series = target == null ? null : widget.books.seriesFor(target);
+    if ((target != null && series == null) || group.volumes.any((v) =>
+        widget.books.book(v.bookId) == null ||
+        (widget.books.seriesFor(v.bookId)?.id != null &&
+         widget.books.seriesFor(v.bookId)?.id != target))) {
+      showNovelFeedback(context, '分卷已变化，请重新匹配');
+      return;
+    }
+    setState(() {
+      _series = series;
+      _title.text = group.title;
+      _order..clear()..addAll(group.volumes.map((v) => v.bookId));
+      _labels..clear()..addEntries(group.volumes.map((v) => MapEntry(v.bookId, v.title)));
+      _error = null;
+    });
+  }
+
   Widget _introduction() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      if (widget.initialIds == null)
+        GlassTextButton(
+          key: const ValueKey('series-title-match'),
+          onPressed: _busy ? null : _matchTitle,
+          child: const AppText('书名正则匹配'),
+        ),
       if (widget.suggested) ...[
         const AppText(
           '已找到同系列书籍，确认卷名与阅读顺序后即可合并。',

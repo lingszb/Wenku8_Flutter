@@ -1,3 +1,4 @@
+import 'local_book_editor.dart' show LocalCoverChoice, chooseLocalCover;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
@@ -13,7 +14,7 @@ import 'local_books.dart';
 import 'local_book_removal.dart';
 import 'local_import_batch.dart';
 import 'local_import_review.dart';
-import 'local_library_preferences.dart';
+import 'book_categories.dart';
 import 'local_maintenance_page.dart';
 import 'local_series_editor.dart';
 
@@ -52,7 +53,7 @@ class LocalBookBatchPage extends StatefulWidget {
 
 enum _BatchTask { volumes, archive, category, cover }
 
-enum _CoverMode { shared, ordered }
+enum _CoverMode { shared, ordered, sources }
 
 class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
   late final _selected = {...?widget.selected};
@@ -135,109 +136,24 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
 
   Future<void> _category() async {
     final organization = widget.library.organization;
-    final value = await showJellySheet<String>(
-      context: context,
+    final ids = _targets.map((book) => book.id).toList();
+    final target = await chooseBookCategory(
+      context,
+      organization,
+      bookIds: ids,
       reduceMotion: widget.library.reduceMotion,
-      heightFactor: .65,
-      builder: (sheet) => ListView(
-        padding: const EdgeInsets.all(24),
-        children: [
-          const ArchiveSection(title: '移动分类', code: 'LOCAL / CATEGORY'),
-          for (final entry in {
-            LocalLibraryPreferences.unfiled: '未分类',
-            ...organization.groups,
-          }.entries)
-            GlassTextButton(
-              onPressed: () => Navigator.pop(sheet, entry.key),
-              child: AppText(entry.value),
-            ),
-          GlassTextButton(
-            onPressed: () => Navigator.pop(sheet, '_new'),
-            child: const AppText('新建分类'),
-          ),
-        ],
-      ),
     );
-    if (!mounted || value == null) return;
-    String target = value;
-    if (value == '_new') {
-      final name = await _askName('新建分类');
-      if (name == null || !mounted) return;
-      try {
-        target = await organization.addGroup(name);
-      } catch (error) {
-        if (mounted) {
-          showNovelFeedback(
-            context,
-            error is FormatException ? error.message : '分类创建失败，请重试',
-          );
-        }
-        return;
-      }
-    }
-    if (!mounted) return;
+    if (!mounted || target == null) return;
     await _run(() async {
-      final ids = _targets.map((book) => book.id).toList();
       await organization.assignMany(ids, target);
       _results.add('已移动 ${ids.length} 本书至${organization.nameOf(target)}');
     });
   }
 
-  Future<String?> _askName(String title) async {
-    final controller = TextEditingController();
-    try {
-      return await showDialog<String>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(title),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            maxLength: 160,
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialog),
-              child: const Text('取消'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(dialog, controller.text),
-              child: const Text('确认'),
-            ),
-          ],
-        ),
-      );
-    } finally {
-      controller.dispose();
-    }
-  }
-
   Future<void> _remove({required bool archived}) async {
     final choice = archived
         ? LocalBookRemoval.files
-        : await showJellySheet<LocalBookRemoval>(
-            context: context,
-            reduceMotion: widget.library.reduceMotion,
-            heightFactor: .48,
-            builder: (sheet) => ListView(
-              padding: const EdgeInsets.all(24),
-              children: [
-                const ArchiveSection(title: '移除所选书籍', code: 'LOCAL / REMOVE'),
-                const AppText(
-                  '仅移出保留文件，可从“已移出书架”中恢复。删除本机文件只处理 App 管理的副本，原文件和阅读记录保留。',
-                ),
-                GlassTextButton(
-                  onPressed: () =>
-                      Navigator.pop(sheet, LocalBookRemoval.shelfOnly),
-                  child: const AppText('仅移出书架'),
-                ),
-                GlassTextButton(
-                  onPressed: () => Navigator.pop(sheet, LocalBookRemoval.files),
-                  child: const AppText('同时删除本机文件'),
-                ),
-              ],
-            ),
-          );
+        : await pickRemovalMode(context, widget.library);
     if (!mounted || choice == null) return;
     await _run(() async {
       final ids = _targets.map((b) => b.id).toSet();
@@ -281,32 +197,34 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
     final books = _targets;
     final documents = widget.documents ?? BookDocuments();
     final images = <BookDocumentSelection>[];
+    final choices = <int, LocalCoverChoice>{};
+    final picked = <int, BookDocumentSelection>{};
     try {
       _CoverMode? mode;
       if (!restore) {
-        mode = await showDialog<_CoverMode>(
+        mode = books.length == 1 ? _CoverMode.sources : await showJellySheet<_CoverMode>(
           context: context,
-          builder: (dialog) => SimpleDialog(
-            title: const Text('批量更换封面'),
+          reduceMotion: widget.library.reduceMotion,
+          builder: (sheet) => ListView(
+            padding: const EdgeInsets.all(24),
             children: [
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(dialog, _CoverMode.shared),
-                child: const Text('共用一张图片'),
-              ),
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(dialog, _CoverMode.ordered),
-                child: const Text('按勾选顺序逐本配图'),
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-                child: Text('第 1 本勾选的书使用第 1 张图片，以此类推。全选时按当前列表顺序加入队列。'),
-              ),
+              const ArchiveSection(title: '更换封面', code: 'LOCAL / COVER'),
+              for (final (value, label) in const [
+                (_CoverMode.shared, '共用一张图片'),
+                (_CoverMode.ordered, '按勾选顺序逐本配图'),
+                (_CoverMode.sources, '逐本选择图片、插图或分卷封面'),
+              ])
+                GlassTextButton(
+                  onPressed: () => Navigator.pop(sheet, value),
+                  child: AppText(label),
+                ),
+              const AppText('按勾选顺序处理，全选时使用列表顺序。确认前取消不会更换封面。'),
             ],
           ),
         );
         if (!mounted || mode == null) return;
         final ordered = mode == _CoverMode.ordered;
-        final imageCount = ordered ? books.length : 1;
+        final imageCount = mode == _CoverMode.shared ? 1 : books.length;
         for (var index = 0; index < imageCount; index++) {
           if (ordered) {
             final proceed = await showDialog<bool>(
@@ -328,9 +246,17 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
             );
             if (!mounted || proceed != true) return;
           }
+          if (mode == _CoverMode.sources) {
+            if (!mounted) return;
+            final choice = await chooseLocalCover(context, books[index], widget.books, widget.library.reduceMotion);
+            if (!mounted || choice == null) return;
+            choices[index] = choice;
+            if (choice.illustration != null || choice.volume != null) continue;
+          }
           final image = await documents.pickImage();
           if (image == null) return;
           images.add(image);
+          picked[index] = image;
           if (!mounted) return;
           if (image.path?.isNotEmpty != true) {
             throw FormatException(image.error ?? '图片不可读取，请重新选择');
@@ -347,7 +273,9 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                 itemCount: books.length,
                 itemBuilder: (_, index) => ListTile(
                   title: Text('${index + 1}. ${books[index].title}'),
-                  subtitle: Text(images[ordered ? index : 0].name),
+                  subtitle: Text(choices[index]?.illustration != null ? '本书插图'
+                      : choices[index]?.volume != null ? '分卷封面'
+                      : picked[mode == _CoverMode.shared ? 0 : index]!.name),
                 ),
               ),
             ),
@@ -372,9 +300,13 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
         try {
           final updated = restore
               ? await widget.books.restoreCover(book.id)
+              : choices[index]?.illustration != null
+              ? await widget.books.setIllustrationCover(book.id, choices[index]!.illustration!)
+              : choices[index]?.volume != null
+              ? await widget.books.setVolumeCover(book.id, choices[index]!.volume!)
               : await widget.books.setCover(
                   book.id,
-                  images[mode == _CoverMode.ordered ? index : 0].path!,
+                  picked[mode == _CoverMode.shared ? 0 : index]!.path!,
                 );
           await widget.library.setShelfMembership(
             updated.id,
@@ -471,7 +403,63 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
     }
   }
 
+  Widget _taskTabs(BuildContext context) {
+    final theme = Theme.of(context);
+    const tabs = [
+      (_BatchTask.volumes, ArchiveSymbol.layers, '合并分卷'),
+      (_BatchTask.category, ArchiveSymbol.grid, '批量分类'),
+      (_BatchTask.cover, ArchiveSymbol.image, '批量封面'),
+      (_BatchTask.archive, ArchiveSymbol.folder, '归档处理'),
+    ];
+    return LayoutBuilder(builder: (context, constraints) {
+      final scale = MediaQuery.textScalerOf(context).scale(13);
+      final columns = constraints.maxWidth >= (scale * 4 + 20) * 4 ? 4 : 2;
+      final width = (constraints.maxWidth - (columns - 1) * 6) / columns;
+      return Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final (task, icon, label) in tabs)
+            SizedBox(
+              width: width,
+              child: Semantics(
+                selected: _task == task,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 2),
+                    backgroundColor: _task == task
+                        ? theme.colorScheme.secondaryContainer
+                        : theme.colorScheme.surfaceContainerLow,
+                    foregroundColor: _task == task
+                        ? theme.colorScheme.onSecondaryContainer
+                        : theme.colorScheme.onSurfaceVariant,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  onPressed: _busy ? null : () => setState(() {
+                    _task = task;
+                    _results.clear();
+                  }),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ArchiveIcon.symbol(icon, size: 19),
+                      const SizedBox(height: 4),
+                      Text(label, textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 13)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    });
+  }
+
   Widget _actions(bool active) => Wrap(
+    alignment: WrapAlignment.center,
     spacing: 8,
     runSpacing: 8,
     children: switch (_task) {
@@ -525,7 +513,9 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                   book.id: index + 1,
               };
               final active = !_busy && positions.isNotEmpty;
-              return CustomScrollView(
+              final allVisible = visible.isNotEmpty &&
+                  visible.every((book) => positions.containsKey(book.id));
+              final list = CustomScrollView(
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 slivers: [
@@ -542,42 +532,8 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 4,
-                            children: [
-                              for (final (task, icon, label) in const [
-                                (
-                                  _BatchTask.volumes,
-                                  ArchiveSymbol.layers,
-                                  '合并分卷',
-                                ),
-                                (
-                                  _BatchTask.archive,
-                                  ArchiveSymbol.folder,
-                                  '归档处理',
-                                ),
-                                (
-                                  _BatchTask.category,
-                                  ArchiveSymbol.grid,
-                                  '批量分类',
-                                ),
-                                (_BatchTask.cover, ArchiveSymbol.image, '批量封面'),
-                              ])
-                                ChoiceChip(
-                                  avatar: ArchiveIcon.symbol(icon, size: 18),
-                                  label: Text(label),
-                                  showCheckmark: false,
-                                  selected: _task == task,
-                                  onSelected: _busy
-                                      ? null
-                                      : (_) => setState(() {
-                                          _task = task;
-                                          _results.clear();
-                                        }),
-                                ),
-                            ],
-                          ),
+                          _taskTabs(context),
+                          const SizedBox(height: 6),
                           if (_task == _BatchTask.archive)
                             Wrap(
                               spacing: 8,
@@ -605,41 +561,44 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                             onChanged: (_) => setState(() {}),
                           ),
                           Wrap(
+                            spacing: 8,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              TextButton(
-                                onPressed: _busy || visible.isEmpty
-                                    ? null
-                                    : () => setState(
-                                        () => _selected.addAll(
-                                          visible.map((book) => book.id),
-                                        ),
-                                      ),
-                                child: const Text('全选结果'),
+                              Text(
+                                '已选 ${positions.length} 本',
+                                style: Theme.of(context).textTheme.titleSmall,
                               ),
                               TextButton(
                                 onPressed: _busy || visible.isEmpty
                                     ? null
-                                    : () => setState(
-                                        () => _selected.removeAll(
-                                          visible.map((book) => book.id),
-                                        ),
-                                      ),
-                                child: const Text('取消选择结果'),
+                                    : () => setState(() {
+                                        final ids = visible.map((b) => b.id);
+                                        if (allVisible) {
+                                          _selected.removeAll(ids);
+                                        } else {
+                                          _selected.addAll(ids);
+                                        }
+                                      }),
+                                child: Text(allVisible ? '取消选择结果' : '全选结果'),
                               ),
-                              Text('已选 ${positions.length} 本'),
+                              if (positions.isNotEmpty)
+                                TextButton(
+                                  onPressed: _busy
+                                      ? null
+                                      : () => setState(_selected.clear),
+                                  child: const Text('清空'),
+                                ),
                             ],
                           ),
-                          _actions(active),
                           if (_task == _BatchTask.volumes && positions.isEmpty)
-                            const Padding(
-                              padding: EdgeInsets.only(top: 8),
-                              child: Text('未选书籍时，推荐合并会检查书架上的全部书籍。'),
+                            Text(
+                              '未勾选时推荐范围为整个书架，支持番外匹配。',
+                              style: Theme.of(context).textTheme.bodySmall,
                             ),
                           if (_task == _BatchTask.cover)
-                            const Padding(
-                              padding: EdgeInsets.only(top: 8),
-                              child: Text('勾选顺序即配图顺序。也可为所选书籍共用同一张图片。'),
+                            Text(
+                              '按勾选顺序配图，或为所选书籍共用一张封面。',
+                              style: Theme.of(context).textTheme.bodySmall,
                             ),
                           if (_busy) ...[
                             const SizedBox(height: 12),
@@ -673,7 +632,12 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                                     AppText(_results[index]),
                               ),
                             ),
-                          const Divider(height: 24),
+                          const SizedBox(height: 12),
+                          Text(
+                            '书籍列表 · ${visible.length} 本',
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                          const Divider(height: 16),
                           if (visible.isEmpty) const Text('当前范围没有书籍'),
                         ],
                       ),
@@ -692,8 +656,18 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                         final book = visible[index];
                         final position = positions[book.id];
                         return CheckboxListTile(
+                          key: ValueKey('batch-book-${book.id}'),
+                          controlAffinity: ListTileControlAffinity.leading,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                          selected: position != null,
+                          selectedTileColor: Theme.of(context)
+                              .colorScheme.secondaryContainer.withValues(alpha: .42),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                           value: position != null,
-                          title: Text(book.title),
+                          title: Text(book.title,
+                              maxLines: 2, overflow: TextOverflow.ellipsis),
                           subtitle: Text(
                             _task == _BatchTask.cover && position != null
                                 ? '队列第 $position 本 · ${book.author}'
@@ -713,6 +687,32 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                     ),
                   ),
                 ],
+              );
+              return Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 760),
+                  child: Column(
+                    children: [
+                      Expanded(child: list),
+                      if (MediaQuery.viewInsetsOf(context).bottom == 0)
+                        Material(
+                          color: Theme.of(context).colorScheme.surface,
+                          child: SafeArea(
+                            top: false,
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 8,
+                                ),
+                                child: _actions(active),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               );
             },
           ),

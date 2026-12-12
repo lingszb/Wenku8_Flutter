@@ -21,9 +21,23 @@ Stream<LocalTextLine> localTextLines(
   Stream<String> chunks, {
   int offset = 0,
   bool removeBom = true,
+}) => _lineBatches(
+  chunks,
+  offset: offset,
+  removeBom: removeBom,
+).expand((lines) => lines);
+
+// A short-line novel can have hundreds of thousands of paragraphs. Keep
+// the async boundary at a bounded group of lines, not every paragraph.
+Stream<List<LocalTextLine>> _lineBatches(
+  Stream<String> chunks, {
+  int offset = 0,
+  bool removeBom = true,
 }) async* {
+  var lines = <LocalTextLine>[];
   var tail = '', split = false, first = true;
   var position = offset, tailStart = offset;
+  final newline = RegExp(r'[\r\n]');
   await for (var chunk in chunks) {
     if (first) {
       if (chunk.isEmpty) continue;
@@ -35,10 +49,10 @@ Stream<LocalTextLine> localTextLines(
       first = false;
     }
     var start = 0;
-    for (final end in [
-      ...RegExp(r'[\r\n]').allMatches(chunk).map((m) => m.start),
-      chunk.length,
-    ]) {
+    // Keep CR and LF as separate source offsets even across chunk edges.
+    final breaks = newline.allMatches(chunk).iterator;
+    while (start <= chunk.length) {
+      final end = breaks.moveNext() ? breaks.current.start : chunk.length;
       final value = tail + chunk.substring(start, end);
       final valueStart = tail.isEmpty ? position + start : tailStart;
       var at = 0;
@@ -46,65 +60,83 @@ Stream<LocalTextLine> localTextLines(
         var next = at + 4000;
         final last = value.codeUnitAt(next - 1);
         if (last >= 0xd800 && last <= 0xdbff) next--;
-        yield (
+        lines.add((
           text: value.substring(at, next),
           heading: false,
           start: valueStart + at,
           end: valueStart + next,
-        );
+        ));
+        if (lines.length == 128) {
+          yield lines;
+          lines = <LocalTextLine>[];
+        }
         at = next;
         split = true;
       }
       tail = value.substring(at);
       tailStart = valueStart + at;
       if (end < chunk.length) {
-        yield (
+        lines.add((
           text: tail,
           heading: !split,
           start: tailStart,
           end: position + end,
-        );
+        ));
+        if (lines.length == 128) {
+          yield lines;
+          lines = <LocalTextLine>[];
+        }
         tail = '';
         split = false;
       }
       start = end + 1;
     }
     position += chunk.length;
+    if (lines.isNotEmpty) {
+      yield lines;
+      lines = <LocalTextLine>[];
+    }
   }
   if (tail.isNotEmpty) {
-    yield (text: tail, heading: !split, start: tailStart, end: position);
+    yield [(text: tail, heading: !split, start: tailStart, end: position)];
   }
 }
 
-Stream<({String text, int heading, int start, int end})> _classified(
+typedef _ClassifiedLine = ({String text, int heading, int start, int end});
+
+Stream<List<_ClassifiedLine>> _classified(
   Stream<String> chunks,
   LocalImportOptions options,
 ) async* {
   if (!options.customToc) {
-    await for (final line in localTextLines(chunks)) {
-      final text = line.text.trim();
-      if (text.isEmpty) continue;
-      final eligible = line.heading && text.length <= 90;
-      final candidate = eligible ? defaultLocalHeadingCandidate(text) : text;
-      final heading = !eligible
-          ? localHeadingNone
-          : localTextVolumePattern.hasMatch(candidate)
-          ? localHeadingVolume
-          : localTextChapterPattern.hasMatch(candidate)
-          ? localHeadingChapter
-          : localHeadingNone;
-      yield (
-        text: heading == localHeadingNone ? text : candidate,
-        start: line.start,
-        end: line.end,
-        heading: heading,
-      );
+    await for (final lines in _lineBatches(chunks)) {
+      final classified = <_ClassifiedLine>[];
+      for (final line in lines) {
+        final text = line.text.trim();
+        if (text.isEmpty) continue;
+        final eligible = line.heading && text.length <= 90;
+        final candidate = eligible ? defaultLocalHeadingCandidate(text) : text;
+        final heading = !eligible
+            ? localHeadingNone
+            : localTextVolumePattern.hasMatch(candidate)
+            ? localHeadingVolume
+            : localTextChapterPattern.hasMatch(candidate)
+            ? localHeadingChapter
+            : localHeadingNone;
+        classified.add((
+          text: heading == localHeadingNone ? text : candidate,
+          start: line.start,
+          end: line.end,
+          heading: heading,
+        ));
+      }
+      if (classified.isNotEmpty) yield classified;
     }
     return;
   }
   final matcher = await LocalTextRuleMatcher.start(options);
   final batch = <LocalTextLine>[];
-  Future<List<({String text, int heading, int start, int end})>> match() async {
+  Future<List<_ClassifiedLine>> match() async {
     final matches = await matcher.classify([
       for (final line in batch)
         line.heading && line.text.length <= 90 ? line.text : '',
@@ -131,16 +163,12 @@ Stream<({String text, int heading, int start, int end})> _classified(
         end: line.end,
       ));
       if (batch.length == 128) {
-        for (final result in await match()) {
-          yield result;
-        }
+        yield await match();
         batch.clear();
       }
     }
     if (batch.isNotEmpty) {
-      for (final result in await match()) {
-        yield result;
-      }
+      yield await match();
     }
   } finally {
     await matcher.close();
@@ -203,26 +231,28 @@ indexTextChapters(
     paragraphs.clear();
   }
 
-  await for (final line in _classified(chunks, options)) {
-    final value = line.text;
-    if (line.heading == localHeadingVolume) {
-      flush();
-      volume = value;
-      volumeId++;
-      title = value;
-      hasTitle = true;
-      part = 0;
-    } else if (line.heading == localHeadingChapter) {
-      flush();
-      title = value;
-      hasTitle = true;
-      part = 0;
-    } else {
-      if (length == 0) rangeStart = line.start;
-      rangeEnd = line.end;
-      if (save != null) paragraphs.add(value);
-      length += value.length + 2;
-      if (length >= 100000) flush();
+  await for (final lines in _classified(chunks, options)) {
+    for (final line in lines) {
+      final value = line.text;
+      if (line.heading == localHeadingVolume) {
+        flush();
+        volume = value;
+        volumeId++;
+        title = value;
+        hasTitle = true;
+        part = 0;
+      } else if (line.heading == localHeadingChapter) {
+        flush();
+        title = value;
+        hasTitle = true;
+        part = 0;
+      } else {
+        if (length == 0) rangeStart = line.start;
+        rangeEnd = line.end;
+        if (save != null) paragraphs.add(value);
+        length += value.length + 2;
+        if (length >= 100000) flush();
+      }
     }
   }
   flush();

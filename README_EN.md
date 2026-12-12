@@ -56,7 +56,7 @@ What remains:
 
 - Only TXT and EPUB can be imported; no other format conversion is provided.
 - LAN continuation, audio enhancement, advanced format conversion, bulk series management and full reading-report editing / export are not implemented. The presence of an entry point does not mean it works.
-- The iOS and HarmonyOS host projects remain in the repository, but this fork is verified on Android only. Do not infer support for those platforms from Flutter's cross-platform capabilities.
+- This project targets Android only. The iOS and HarmonyOS hosts and their build scripts were removed.
 - Widgets are configured inside the app on Android; the system decides refresh timing, and no continuous animation runs.
 
 ## Build

@@ -325,8 +325,7 @@ class _BookShelfCategoryPickerState extends State<BookShelfCategoryPicker> {
                               setState(
                                 () => _choices[family] = items[index].key,
                               );
-                              if (LocalPlatform.android ||
-                                  LocalPlatform.harmony) {
+                              if (LocalPlatform.android) {
                                 AppHaptics.play(context, HapticCue.detent);
                               }
                             },

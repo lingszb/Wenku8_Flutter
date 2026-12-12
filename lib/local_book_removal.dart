@@ -1,3 +1,5 @@
+import 'app_ui.dart';
+
 import 'package:flutter/cupertino.dart';
 
 import 'catalog.dart';
@@ -7,6 +9,30 @@ import 'listening/widgets.dart';
 import 'local_books.dart';
 import 'local_series_actions.dart';
 
+Future<LocalBookRemoval?> pickRemovalMode(BuildContext context, LibraryState library) => showJellySheet<LocalBookRemoval>(
+            context: context,
+            reduceMotion: library.reduceMotion,
+            heightFactor: .48,
+            builder: (sheet) => ListView(
+              padding: const EdgeInsets.all(24),
+              children: [
+                const ArchiveSection(title: '移除书籍', code: 'LOCAL / REMOVE'),
+                const AppText(
+                  '仅移出保留文件，可从“已移出书架”中恢复。删除本机文件只处理 App 管理的副本，原文件和阅读记录保留。',
+                ),
+                GlassTextButton(
+                  onPressed: () =>
+                      Navigator.pop(sheet, LocalBookRemoval.shelfOnly),
+                  child: const AppText('仅移出书架'),
+                ),
+                GlassTextButton(
+                  onPressed: () => Navigator.pop(sheet, LocalBookRemoval.files),
+                  child: const AppText('同时删除本机文件'),
+                ),
+              ],
+            ),
+          );
+
 enum LocalBookRemoval { shelfOnly, files }
 
 Future<LocalBookRemoval?> chooseLocalBookRemoval(
@@ -15,9 +41,10 @@ Future<LocalBookRemoval?> chooseLocalBookRemoval(
   required LocalBookStore books,
   required LibraryState library,
 }) async {
-  const choice = LocalBookRemoval.files;
+  final choice = await pickRemovalMode(context, library);
+  if (!context.mounted || choice == null) return null;
   final series = books.seriesFor(book.id);
-  if (!await confirmNovelAction(
+  if (choice == LocalBookRemoval.files && !await confirmNovelAction(
     context,
     title: series?.id == book.id ? '删除整部书的本机文件？' : '删除本机文件？',
     message:
@@ -34,7 +61,10 @@ Future<LocalBookRemoval?> chooseLocalBookRemoval(
       series?.volumes.any((v) => v.bookId == activeId) == true) {
     await listening!.stop();
   }
-  await removeLocalBook(books: books, library: library, id: book.id);
+  final result = await removeLocalBooks(
+    ids: [book.id], books: books, library: library, choice: choice,
+  );
+  if (!result.removed.contains(book.id)) throw StateError('操作未完成');
   return choice;
 }
 
@@ -87,7 +117,8 @@ Future<LocalBooksRemovalResult?> chooseLocalBooksRemoval(
 }) async {
   final targets = ids.where(isLocalBook).where(books.contains).toSet();
   if (targets.isEmpty) return null;
-  const choice = LocalBookRemoval.files;
+  final choice = await pickRemovalMode(context, library);
+  if (!context.mounted || choice == null) return null;
   if (choice == LocalBookRemoval.files) {
     if (!await confirmNovelAction(
       context,

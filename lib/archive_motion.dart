@@ -176,11 +176,19 @@ class ArchiveRevealRender extends _ArchiveAnimatedRender {
     }
   }
 
-  double get progress => Interval(
-    _start,
-    _end,
-    curve: Curves.easeOutCubic,
-  ).transform(animation.value.clamp(0.0, 1.0));
+  // Paint, hit testing and semantics query the same eased value repeatedly.
+  double? _sample;
+  double _progress = 0;
+  double get progress {
+    final raw = animation.value.clamp(0.0, 1.0);
+    if (_sample == raw) return _progress;
+    _sample = raw;
+    return _progress = Interval(
+      _start,
+      _end,
+      curve: Curves.easeOutCubic,
+    ).transform(raw);
+  }
 
   Offset get displacement => _travel * (1 - progress);
 
@@ -206,6 +214,7 @@ class ArchiveRevealRender extends _ArchiveAnimatedRender {
     _end = end;
     _axis = axis;
     _travel = travel;
+    _sample = null;
     _observedProgress = progress;
     super.tick();
   }
@@ -316,8 +325,14 @@ class ArchivePlaneRender extends _ArchiveAnimatedRender {
   final _transformLayer = LayerHandle<TransformLayer>();
 
   // The same path is used when reversed midway: no status-dependent jump.
-  double get progress =>
-      const Cubic(.18, .72, .18, 1).transform(animation.value.clamp(0.0, 1.0));
+  double? _sample;
+  double _progress = 0;
+  double get progress {
+    final raw = animation.value.clamp(0.0, 1.0);
+    if (_sample == raw) return _progress;
+    _sample = raw;
+    return _progress = const Cubic(.18, .72, .18, 1).transform(raw);
+  }
 
   Offset get displacement => switch (_kind) {
     ArchivePlaneKind.incoming => Offset(

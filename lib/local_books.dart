@@ -123,6 +123,24 @@ ImportedBook parseLocalBook(
   final id =
       localBookIdStart |
       (int.parse(digest.substring(0, 8), radix: 16) & 0x1fffffff);
+  return _parseIdentifiedBook(
+    input,
+    id,
+    digest,
+    autoTitles: autoTitles,
+    inlineEpubImages: inlineEpubImages,
+    preserveRichText: preserveRichText,
+  );
+}
+
+ImportedBook _parseIdentifiedBook(
+  LocalBookInput input,
+  int id,
+  String digest, {
+  required bool autoTitles,
+  required bool inlineEpubImages,
+  bool preserveRichText = true,
+}) {
   final name = input.name.replaceAll('\\', '/').split('/').last;
   if (name.toLowerCase().endsWith('.epub')) {
     return _epub(
@@ -460,6 +478,7 @@ ImportedBook _epub(
   void Function(String name, ArchiveFile file)? saveImage,
   void Function(ArchiveFile file)? verifyImage,
   Map<String, String>? damagedEntries,
+  void Function(int index, List<String> paragraphs)? recordImages,
   void Function(int index, String body)? saveBody,
   void Function(int index, String body)? appendBody,
   bool autoTitles = true,
@@ -1113,6 +1132,15 @@ ImportedBook _epub(
           heading?.isNotEmpty != true &&
           output.isNotEmpty &&
           output.every((p) => readerIllustrationUrl(p) != null);
+      // The original paragraphs are still available here. Avoid decoding
+      // the just-encoded metadata and splitting the chapter a second time.
+      // Leading plates belong to chapter one, later plates to the prior one.
+      if (recordImages != null && body.contains('wenku-local://')) {
+        final index = unlistedIllustration && chapters.isNotEmpty
+            ? chapters.length
+            : chapters.length + 1;
+        recordImages(index, output);
+      }
       final count = output.length;
       output.clear();
       formats.clear();
@@ -1646,7 +1674,6 @@ class _ImportJob {
     this.document,
     this.freshOriginal = false,
     this.recoverDamagedEpub = false,
-    this.knownIncomplete = const {},
   });
   final String root, name;
   final Map<int, String> known;
@@ -1660,7 +1687,6 @@ class _ImportJob {
   final LocalDocumentInput? document;
   final bool freshOriginal;
   final bool recoverDamagedEpub;
-  final Set<int> knownIncomplete;
 }
 
 class _ImportedFile {
@@ -1713,9 +1739,6 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
     if (previous != digest) {
       throw const FormatException('本地书籍标识冲突，原书已保留');
     }
-    if (!job.recoverDamagedEpub && job.knownIncomplete.contains(id)) {
-      throw const FormatException('书库中仅保存了这本书的可读部分，不能作为完整原书同步或恢复；请重新获取完整原件');
-    }
     return _ImportedFile(id, digest);
   }
   final staging = Directory('${job.root}/.$id-import');
@@ -1732,9 +1755,8 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
       final chapterImages = <int, Set<String>>{};
       final imageHeavyChapters = <int>{};
       final needsDimensions = <String>{};
-      void recordImages(int index, String body) {
-        if (!body.contains('wenku-local://')) return;
-        for (final paragraph in ReaderRichBody.decode(body).paragraphs) {
+      void recordImages(int index, List<String> paragraphs) {
+        for (final paragraph in paragraphs) {
           final url = readerIllustrationUrl(paragraph);
           if (url == null) continue;
           final uri = Uri.parse(url);
@@ -1763,6 +1785,31 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
         return bytes;
       }
 
+      // Keep at most the current chapter (bounded by the parser). Plates
+      // appended by subsequent spine entries share one write with the prose.
+      // Linked originals previously staged plain files and reopened every
+      // chapter for compression and verification after parsing.
+      final chapter = StringBuffer();
+      var chapterId = 0;
+      final codec = GZipCodec(level: 2);
+      void flushChapter() {
+        if (chapterId == 0) return;
+        final path = '${staging.path}/c$chapterId.txt';
+        final raw = utf8.encode(chapter.toString());
+        chapter.clear();
+        if (job.linkedOriginal != null && raw.length >= 256) {
+          final packed = codec.encode(raw);
+          if (packed.length < raw.length) {
+            if (!listEquals<int>(gzip.decode(packed), raw)) {
+              throw const FormatException('本地正文压缩校验失败，原正文已保留');
+            }
+            File('$path.gz').writeAsBytesSync(packed);
+            return;
+          }
+        }
+        File(path).writeAsBytesSync(raw);
+      }
+
       final stream = buffer?.stream ?? InputMemoryStream(job.input!.bytes);
       final recovered = job.recoverDamagedEpub
           ? readLocalBookArchiveForRecovery(stream, maxSize: 1024 * 1024 * 1024)
@@ -1785,15 +1832,15 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
             inspectImage(image);
           }
         },
+        recordImages: recordImages,
         saveBody: (index, body) {
-          recordImages(index, body);
-          File('${staging.path}/c$index.txt').writeAsStringSync(body);
+          flushChapter();
+          chapterId = index;
+          chapter.write(body);
         },
         appendBody: (index, body) {
-          recordImages(index, body);
-          File(
-            '${staging.path}/c$index.txt',
-          ).writeAsStringSync(body, mode: FileMode.append);
+          if (index != chapterId) throw const FormatException('插图章节顺序异常');
+          chapter.write(body);
         },
         saveImage: (name, image) {
           media[name] = image.name;
@@ -1805,6 +1852,7 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
           }
         },
       );
+      flushChapter();
       // Only image-heavy chapters use the bulk metadata path in the reader.
       // Short image chapters and ordinary prose must not pay for scanning an
       // entire book's illustrations at import time.
@@ -1859,9 +1907,14 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
         const {},
       );
     } else {
-      parsed = parseLocalBook(
-        job.input ??
-            LocalBookInput(job.name, await file!.readAsBytes(), text: job.text),
+      // The original has already been validated and hashed above. A bridge
+      // providing decoded text needs no second full-file byte allocation.
+      final input = job.input ??
+          LocalBookInput(job.name, Uint8List(0), text: job.text!);
+      parsed = _parseIdentifiedBook(
+        input,
+        id,
+        digest,
         autoTitles: options.autoTitles,
         inlineEpubImages: options.inlineEpubImages,
       );
@@ -1943,12 +1996,6 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
     }
     for (final image in parsed.images.entries) {
       File('${staging.path}/${image.key}').writeAsBytesSync(image.value);
-    }
-    if (job.linkedOriginal != null) {
-      for (final chapter in parsed.novel.chapters) {
-        final body = File('${staging.path}/c${chapter.id}.txt');
-        if (await body.exists()) await compactLocalText(body);
-      }
     }
     if (media.isNotEmpty) {
       final indexValue = <String, dynamic>{
@@ -2152,10 +2199,12 @@ Future<_LocalLibrarySnapshot> _loadLocalLibrary(String path) async {
     );
     if (id == null || !isLocalBook(id)) continue;
     try {
+      // This scan runs in the metadata isolate. Avoid dispatching length,
+      // open, read and close through separate futures for every small record.
       final metadata = File('${entity.path}/book.json');
-      if (await metadata.length() > _maxBookRecordBytes) continue;
+      if (metadata.lengthSync() > _maxBookRecordBytes) continue;
       final map =
-          jsonDecode(await metadata.readAsString()) as Map<String, dynamic>;
+          jsonDecode(metadata.readAsStringSync()) as Map<String, dynamic>;
       final novel = Novel.fromSnapshot(Map<String, dynamic>.from(map['novel']));
       if (novel.id != id) continue;
       final chapters = (map['chapters'] as List)
@@ -3047,10 +3096,6 @@ class LocalBookStore extends ChangeNotifier
           document: selectedInput,
           freshOriginal: freshOriginal,
           recoverDamagedEpub: recoverDamagedEpub,
-          knownIncomplete: {
-            for (final id in _sources.keys)
-              if (isIncompleteBook(id)) id,
-          },
           known: {
             for (final e in _sources.entries)
               e.key: e.value['digest'] as String,
@@ -3058,7 +3103,19 @@ class LocalBookStore extends ChangeNotifier
           },
         ),
         debugLabel: 'local-book-import',
-      );
+      ).then((imported) {
+        // The worker returns no novel only for a verified digest match.
+        // Check that single record while still holding the serialized write,
+        // before renewing any grant or accepting the existing book.
+        if (imported.novel == null &&
+            !recoverDamagedEpub &&
+            isIncompleteBook(imported.id)) {
+          throw const FormatException(
+            '书库中仅保存了这本书的可读部分，不能作为完整原书同步或恢复；请重新获取完整原件',
+          );
+        }
+        return imported;
+      });
       final _ImportedFile imported;
       if (linkedOriginalReference != null) {
         imported = await (documentAccess as LocalDocumentImportAccess)

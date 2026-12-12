@@ -145,6 +145,7 @@ class ReadingActivityStore extends ChangeNotifier {
     DateTime startedAt,
     Duration elapsed, {
     bool persistEmpty = false,
+    Map<String, (int, int)>? volume,
   }) async {
     var remaining = elapsed.inMilliseconds;
     if (remaining <= 0) {
@@ -174,6 +175,11 @@ class ReadingActivityStore extends ChangeNotifier {
       final date = _dateKey(cursor);
       final counter = source.putIfAbsent(date, _ActivityCounter.new);
       counter.milliseconds += portion;
+      final measured = volume?.remove(date);
+      if (measured != null) {
+        counter.pages += measured.$1;
+        counter.characters += measured.$2;
+      }
       counter.bookIds.add(bookId);
       counter.bookMilliseconds.update(
         bookId,
@@ -206,6 +212,19 @@ class ReadingActivityStore extends ChangeNotifier {
 
   /// Encodes the complete local ledger, including the local writer identity.
   String encode() => _record.encode();
+
+  ({int pages, int characters})? volumeBetween(DateTime start, DateTime end) {
+    final first = _dateKey(start), last = _dateKey(end);
+    int pages = 0, characters = 0;
+    for (final days in _record.sources.values) {
+      for (final entry in days.entries) {
+        if (entry.key.compareTo(first) < 0 || entry.key.compareTo(last) > 0) continue;
+        pages += entry.value.pages;
+        characters += entry.value.characters;
+      }
+    }
+    return pages == 0 ? null : (pages: pages, characters: characters);
+  }
 
   /// Validates a backup record without creating a notifier or writer identity.
   static String validateRecord(String record) =>
@@ -271,6 +290,14 @@ class ReadingActivitySession {
   bool _disposed = false;
 
   bool get active => _startedAt != null;
+  final _volume = <String, (int, int)>{};
+
+  void recordVisiblePage(int characters) {
+    if (!active || characters < 0) return;
+    final day = _dateKey(_now().toLocal());
+    final previous = _volume[day] ?? (0, 0);
+    _volume[day] = (previous.$1 + 1, previous.$2 + characters);
+  }
 
   /// Pausing settles immediately; resuming starts a new monotonic segment.
   void setActive(bool value) {
@@ -305,6 +332,7 @@ class ReadingActivitySession {
             start,
             endElapsed - startElapsed,
             persistEmpty: !restart,
+            volume: _volume,
           )
           .catchError((Object error, StackTrace stack) {
             FlutterError.reportError(
@@ -329,11 +357,14 @@ class ReadingActivitySession {
 
 class _ActivityCounter {
   _ActivityCounter({
+    this.pages = 0,
+    this.characters = 0,
     this.milliseconds = 0,
     Iterable<int> bookIds = const [],
     Map<int, int> bookMilliseconds = const {},
   }) : bookIds = {...bookIds},
        bookMilliseconds = {...bookMilliseconds};
+  int pages, characters;
   int milliseconds;
   final Set<int> bookIds;
   final Map<int, int> bookMilliseconds;
@@ -410,7 +441,16 @@ class _ActivityRecord {
             measured[id] = time;
           }
         }
+        final pages = counter['pages'] ?? 0;
+        final characters = counter['characters'] ?? 0;
+        if (pages is! int || characters is! int || pages < 0 ||
+            pages > 10000000 || characters < 0 || characters > 9007199254740991 ||
+            (pages == 0 && characters != 0)) {
+          throw const FormatException('阅读量记录格式有误');
+        }
         days[day.key] = _ActivityCounter(
+          pages: pages,
+          characters: characters,
           milliseconds: milliseconds,
           bookIds: books.cast<int>(),
           bookMilliseconds: measured,
@@ -436,6 +476,8 @@ class _ActivityRecord {
       final target = sources.putIfAbsent(source.key, () => {});
       for (final day in source.value.entries) {
         final counter = target.putIfAbsent(day.key, _ActivityCounter.new);
+        counter.pages = max(counter.pages, day.value.pages);
+        counter.characters = max(counter.characters, day.value.characters);
         counter.milliseconds = max(
           counter.milliseconds,
           day.value.milliseconds,
@@ -483,6 +525,10 @@ class _ActivityRecord {
           source.key: {
             for (final day in source.value.entries)
               day.key: {
+                if (day.value.pages > 0) ...{
+                  'pages': day.value.pages,
+                  'characters': day.value.characters,
+                },
                 'milliseconds': day.value.milliseconds,
                 'books': day.value.bookIds.toList()..sort(),
                 if (day.value.bookMilliseconds.isNotEmpty)

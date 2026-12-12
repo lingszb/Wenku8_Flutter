@@ -12,17 +12,13 @@ abstract final class LocalPlatform {
   static const channel = MethodChannel('org.mewx.wenku8/local_tools');
   static bool get android =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-  static bool get ios => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
-  // Flutter-OH adds this enum value; the stable Android/iOS SDK does not.
-  static bool get harmony => !kIsWeb && defaultTargetPlatform.name == 'ohos';
-  static bool get website => ios || harmony;
-  static bool get readerAppearance => android || ios || harmony;
-  static bool get listening => android || ios || harmony;
+  static bool get readerAppearance => android;
+  static bool get listening => android;
   // The public source snapshot does not include the LAN implementation.
   static bool get nearbyReading => false;
-  static bool get fileActions => android || ios || harmony;
-  static bool get storageDiagnostics => android || ios || harmony;
-  static bool get volumePaging => android || harmony;
+  static bool get fileActions => android;
+  static bool get storageDiagnostics => android;
+  static bool get volumePaging => android;
   static Future<bool> exportBackup(String text, String name) async =>
       await channel.invokeMethod<bool>('exportBackup', {
         'text': text,
@@ -52,7 +48,7 @@ abstract final class LocalPlatform {
       await channel.invokeMapMethod<String, int>('storageUsage') ?? {};
 
   /// Saves app-rendered PNG bytes to Photos/Gallery, never a file picker.
-  /// Harmony receives its one-use authorization from GallerySaveButton.
+
   static Future<void> saveImageToGallery(
     Uint8List bytes,
     String name, {
@@ -101,7 +97,7 @@ abstract final class LocalPlatform {
   );
   static Object? _readerOwner;
   static ValueChanged<int>? _onPage;
-  static bool? _iosStatusHidden;
+
   static void reader(
     Object owner, {
     required bool active,
@@ -123,18 +119,6 @@ abstract final class LocalPlatform {
       _onPage = null;
     } else {
       return;
-    }
-    if (ios || harmony) {
-      final hidden = active && state.readerPreferences.hideSystemStatus;
-      if (hidden != _iosStatusHidden) {
-        _iosStatusHidden = hidden;
-        SystemChrome.setEnabledSystemUIMode(
-          SystemUiMode.manual,
-          overlays: hidden
-              ? (harmony ? const [SystemUiOverlay.bottom] : const [])
-              : SystemUiOverlay.values,
-        );
-      }
     }
     readerControls
         .invokeMethod<void>('apply', {

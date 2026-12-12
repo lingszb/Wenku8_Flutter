@@ -79,7 +79,7 @@
 | Dock 图标 | DockLayout.iconSize | 20 |
 | Dock 标签字号 | DockLayout.labelFontSize | 11 |
 | Dock 内水平留白 | DockLayout.horizontalInset | 6 |
-| Dock 高度 | DockLayout.height | Android 54 / iOS 50 |
+| Dock 高度 | DockLayout.height | Android 54 |
 | Dock 横向操作最大宽度 | DockLayout.actionMaxWidth | 620 |
 
 来源：[archive_design.dart](../lib/archive_design.dart)、[app_ui.dart](../lib/app_ui.dart)、[dock_layout.dart](../lib/dock_layout.dart)。这些是**组件自身数值**，不能理解成所有页面都必须使用 4px 圆角或 56px 高度。

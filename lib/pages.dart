@@ -510,7 +510,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   Widget build(BuildContext context) => _HomeRouteBinding(
     onChanged: _routeChanged,
     child: PrimaryScrollController(
-      // The scaffold's iOS status-bar scroll action follows the visible page.
+      // The scaffold's status-bar scroll action follows the visible page.
       // Search has its own position and must not also move the retained tab.
       controller: _searchMounted ? _searchScroll : _tabScrolls[_tab],
       automaticallyInheritForPlatforms: _scrollPlatforms,
@@ -5791,6 +5791,64 @@ class _ReaderPageState extends State<ReaderPage>
 
   bool get _verifiedEligible => _activityEligible && !_selection.value;
 
+  Timer? _volumeTimer;
+  final _seenRanges = <(int, int), List<(int, int)>>{};
+
+  // Only count newly exposed source spans during this reader visit.
+  void _measureAfterDwell() {
+    _volumeTimer?.cancel();
+    if (!_activityEligible || !_readingActivity.active) return;
+    final chapter = _chapter;
+    _volumeTimer = Timer(const Duration(seconds: 1), () {
+      final content = _currentContent;
+      if (!mounted || !_verifiedEligible || !_readingActivity.active ||
+          content == null || chapter != _chapter) return;
+      void record(Iterable<(int, int, int)> ranges) {
+        var count = 0;
+        var fresh = false;
+        for (final (index, from, until) in ranges) {
+          if (index < 0 || index >= content.paragraphs.length) continue;
+          final text = content.paragraphs[index];
+          final image = readerIllustrationUrl(text) != null || text.trim() == '[插图]';
+          final end = image ? 1 : until.clamp(0, text.length);
+          final start = image ? 0 : from.clamp(0, end);
+          if (start >= end) continue;
+          final spans = _seenRanges.putIfAbsent((chapter, index), () => []);
+          var cursor = start;
+          void add(int limit) {
+            if (limit <= cursor) return;
+            fresh = true;
+            if (!image) count += text.substring(cursor, limit).replaceAll(RegExp(r'\s+'), '').runes.length;
+          }
+          for (final (lo, hi) in spans) {
+            if (lo >= end) break;
+            add(math.min(end, lo));
+            cursor = math.max(cursor, hi);
+          }
+          add(end);
+          var left = start, right = end;
+          spans.removeWhere((span) {
+            if (span.$2 < left || span.$1 > right) return false;
+            left = math.min(left, span.$1);
+            right = math.max(right, span.$2);
+            return true;
+          });
+          spans.add((left, right));
+          spans.sort((a, b) => a.$1.compareTo(b.$1));
+        }
+        if (fresh) _readingActivity.recordVisiblePage(count);
+      }
+      if (_paginated) {
+        for (final leaf in _paged.visibleLeaves) {
+          record(leaf.fragments.where((f) => !f.rule).map((f) => (f.paragraph, f.start, f.end)));
+        }
+      } else if (_scroll.hasClients && !_scroll.position.isScrollingNotifier.value) {
+        record(_paragraphRegistry.visibleRanges(_scroll.offset + _readingInset,
+            _scroll.offset + _scroll.position.viewportDimension, content));
+      }
+    });
+  }
+
   void _syncReadingActivity() {
     if (!_activityAttached) return;
     if (!_verifiedEligible) {
@@ -5809,6 +5867,7 @@ class _ReaderPageState extends State<ReaderPage>
         _activityStartQueued = false;
         if (mounted && _activityAttached) {
           _readingActivity.setActive(_activityEligible);
+          _measureAfterDwell();
           _verifiedReading.setActive(_verifiedEligible);
         }
       });
@@ -5822,6 +5881,7 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   void _pagedReadingChanged() {
+    _measureAfterDwell();
     final origin = _pageAdvanceOrigin;
     if (origin != null &&
         _verifiedEligible &&
@@ -6332,7 +6392,7 @@ class _ReaderPageState extends State<ReaderPage>
             ? saved.chapterId == _sourceBook.chapters[_chapter].id
             : saved.chapter == _chapter)) {
       _restorePending = _readerPosition(saved);
-      _restoreAlignStart = _alignIosResumeStart(saved);
+      _restoreAlignStart = false;
     }
   }
 
@@ -6340,6 +6400,8 @@ class _ReaderPageState extends State<ReaderPage>
   void didUpdateWidget(covariant ReaderPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.state != widget.state) {
+      _volumeTimer?.cancel();
+      _seenRanges.clear();
       _readingActivity.dispose();
       _verifiedReading.dispose();
       _readingActivity = ReadingActivitySession(
@@ -6372,6 +6434,7 @@ class _ReaderPageState extends State<ReaderPage>
   void deactivate() {
     _readingActivity.setActive(false);
     _verifiedReading.setActive(false);
+    _volumeTimer?.cancel();
     _activityAttached = false;
     _pageAdvanceOrigin = null;
     _scrollAdvanceOrigin = null;
@@ -6856,7 +6919,7 @@ class _ReaderPageState extends State<ReaderPage>
     _autoLast = null;
     _ready = false;
     _restorePending = position;
-    _restoreAlignStart = _alignIosResumeStart(position);
+    _restoreAlignStart = false;
     _restoreQueued = false;
     _restoring = false;
     _restoreTicket++;
@@ -8017,9 +8080,6 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   bool _restoreAlignStart = false;
-  bool _alignIosResumeStart(ReadingPosition? position) =>
-      LocalPlatform.ios && position?.paragraphIndex != null;
-
   ReadingPosition _resolveContentPosition(ReadingPosition position) {
     final content = _currentContent;
     final coordinates = content?.coordinateMap;
@@ -8069,8 +8129,8 @@ class _ReaderPageState extends State<ReaderPage>
 
   void _prepareRestore(ReadingPosition position, {bool alignStart = false}) {
     // Rotation/safe-area changes must resume at the saved source sentence,
-    // rather than the beginning of a newly packed iOS page.
-    _restoreAlignStart = alignStart || _alignIosResumeStart(position);
+    // rather than the beginning of a newly packed page.
+    _restoreAlignStart = alignStart;
     _restorePending = _resolveContentPosition(position);
     _restoreQueued = false;
     _restoring = true;
@@ -8085,6 +8145,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   void _pagedReady() {
     if (!mounted || !_paginated || !_paged.ready) return;
+    _measureAfterDwell();
     final saved = _restorePending;
     _restoreAlignStart = false;
     _restorePending = null;
@@ -8126,7 +8187,7 @@ class _ReaderPageState extends State<ReaderPage>
   double _readerHeaderTop(BuildContext context) {
     final safe = MediaQuery.viewPaddingOf(context).top;
     return math.max(
-      LocalPlatform.ios ? safe : 0,
+      0.0,
       safe + _chromeStatusInset(context) - 6,
     );
   }
@@ -10028,7 +10089,7 @@ class _ReaderPageState extends State<ReaderPage>
                 _readerPreferences.marginBottom +
                 ReaderScrollLocation.extentOf(context) -
                 readerDockBottomPadding(context) -
-                (LocalPlatform.ios ? 0 : readerDockPaintPadding.bottom),
+                readerDockPaintPadding.bottom,
           ),
           reduceMotion: widget.state.reduceMotion,
           onEnable: _enableListeningFollow,
@@ -10464,7 +10525,7 @@ class _ReaderPageState extends State<ReaderPage>
               child: ReaderBrightnessGesture(
                 state: widget.state,
                 onChanged: _applyReaderPreferences,
-                onExitSwipe: LocalPlatform.ios ? _requestExit : null,
+                onExitSwipe: null,
               ),
             ),
           _readerScrollInformation(chapter),
@@ -10485,7 +10546,7 @@ class _ReaderPageState extends State<ReaderPage>
                 0,
                 MediaQuery.paddingOf(context).right,
                 readerDockBottomPadding(context) -
-                    (LocalPlatform.ios ? readerDockPaintPadding.bottom : 0),
+                    0.0,
               ),
               child: Padding(
                 key: const ValueKey('reader-chrome-dock'),
@@ -10688,6 +10749,7 @@ class _ReaderPageState extends State<ReaderPage>
       onNotification: (notification) {
         if (notification.depth != 0) return false;
         if (notification is ScrollStartNotification) {
+          _volumeTimer?.cancel();
           _idleSave?.cancel();
           if (notification.dragDetails != null) {
             _scrollAdvanceOrigin = notification.metrics.pixels;
@@ -10712,6 +10774,7 @@ class _ReaderPageState extends State<ReaderPage>
           if (_chapterOverscroll.sign != delta.sign) _chapterOverscroll = 0;
           _chapterOverscroll += delta;
         } else if (notification is ScrollEndNotification) {
+          _measureAfterDwell();
           final origin = _scrollAdvanceOrigin;
           _scrollAdvanceOrigin = null;
           if (origin != null &&
@@ -10872,7 +10935,7 @@ class _ReaderPageState extends State<ReaderPage>
                         chapter + 1 == _sourceBook.chapters.length
                             ? 48 +
                                   prefs.marginBottom +
-                                  (LocalPlatform.ios ? safe.bottom : 0)
+                                  0.0
                             : 12,
                       ),
                       child: chapter + 1 < _sourceBook.chapters.length

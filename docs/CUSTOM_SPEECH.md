@@ -22,7 +22,7 @@
 - 连接超时 10 秒、单次完整合成最多 45 秒。取消会关闭本次 HTTP 客户端。请求文本最多 16 KiB UTF-8；OpenAI Speech 另限制 4096 个 Unicode 字符。响应最多 8 MiB，并检查响应类型与 MP3 文件头；JSON、网页、截断或超大响应不写入语音缓存。
 - 错误只显示经过控制的 HTTP 状态说明，不回显服务响应、请求正文、URL 或密钥。
 - 配置通过独立 MethodChannel 交由 `CustomSpeechVaultPlugin`，使用 Android Keystore 中的 AES 密钥和随机 IV 的 AES-GCM 加密。`custom_speech_secure.xml` 只保存密文；现有 Android cloud-backup/device-transfer 规则均排除此文件。
-- 配置不会写入 Flutter SharedPreferences，也不会加入书籍/阅读记录备份或云同步。当前安全存储实现面向 Android；iOS/HarmonyOS 不声明已实现。
+- 配置不会写入 Flutter SharedPreferences，也不会加入书籍/阅读记录备份或云同步。当前安全存储实现面向 Android。
 - 每次保存产生新的随机缓存 namespace，provider/model/endpoint/音色/认证变化不会误用旧声音，namespace 不包含密钥或密钥哈希。播放速率沿用播放器变速，不改变合成音频，不另行生成同一段音频。
 
 ## 官方协议与兼容性依据

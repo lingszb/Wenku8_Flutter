@@ -30,8 +30,6 @@ import 'performance_preferences.dart';
 import 'haptic_preferences.dart';
 import 'touch_sampling.dart';
 import 'updates/app_updates.dart';
-import 'updates/ios_update_platform.dart';
-import 'updates/harmony_update_platform.dart';
 import 'updates/update_page.dart';
 import 'lan_reading_sync.dart';
 import 'reader_handoff_navigation.dart';
@@ -50,23 +48,68 @@ Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
   registerAppLicenses();
   TouchSamplingPolicy(binding);
-  // Do not hold the first frame while Android is applying window insets.
+  // Keep the native launch surface until a drawable Flutter view is ready.
   unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+  try {
+    final app = await _loadApplication();
+    final view = binding.platformDispatcher.implicitView;
+    if (view != null && view.physicalSize.isEmpty) {
+      binding.deferFirstFrame();
+      void waitForSize(Duration _) {
+        if (view.physicalSize.isEmpty) {
+          // Metrics changes schedule the next frame. Do not spin while hidden.
+          binding.addPostFrameCallback(waitForSize);
+        } else {
+          binding.allowFirstFrame();
+        }
+      }
+      binding.addPostFrameCallback(waitForSize);
+    }
+    runApp(app);
+  } catch (error, stack) {
+    // Keep initialization failures visible without exposing local paths.
+    debugPrint('Startup failed (${error.runtimeType})\n$stack');
+    runApp(const MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: Text('启动未完成，请检查存储空间后重新打开应用。'),
+        ),
+      ),
+    ));
+  }
+}
+
+Future<Widget> _loadApplication() async {
+  // Preference recovery must finish before reading the library. After that,
+  // the independent services can prepare alongside the book index.
   final state = await LibraryState.load();
-  if (state.appPalette.source == AppPaletteSource.system ||
-      !state.appPalette.themedIcon) {
-    await state.refreshSystemPalette();
-  }
-  if (chineseLocale(
-        state.language.locale ?? binding.platformDispatcher.locale,
-      ).countryCode !=
-      'CN') {
-    await ChineseText.prepare();
-  }
-  await state.loadFonts();
   final network = NetworkStatus();
-  await network.start();
-  if (state.performance.needsRuntimeEffects) await NativeEffects.prepare();
+  unawaited(network.start().catchError((Object _) {}));
+  final customSpeech = LocalPlatform.listening ? CustomSpeechSettings() : null;
+  Future<SpeechAudioCache?> prepareAudio() async {
+    if (customSpeech == null) return null;
+    await customSpeech.load();
+    return SpeechAudioCache.forApp(customSpeech: customSpeech, network: network);
+  }
+
+  final (repository, audio, prefs, _) = await (
+    LocalPlatform.fileActions
+        ? openApplicationLibrary(network: network)
+        : Future<NovelRepository>.value(const DemoNovelRepository()),
+    prepareAudio(),
+    SharedPreferences.getInstance(),
+    Future.wait<void>([
+      state.loadFonts(),
+      if (state.appPalette.source == AppPaletteSource.system ||
+          !state.appPalette.themedIcon)
+        state.refreshSystemPalette(),
+      if (chineseLocale(
+            state.language.locale ?? WidgetsBinding.instance.platformDispatcher.locale,
+          ).countryCode != 'CN')
+        ChineseText.prepare(),
+      if (state.performance.needsRuntimeEffects) NativeEffects.prepare(),
+    ]),
+  ).wait;
   final brightness = switch (state.theme) {
     ThemeMode.light => Brightness.light,
     ThemeMode.dark => Brightness.dark,
@@ -74,9 +117,6 @@ Future<void> main() async {
       WidgetsBinding.instance.platformDispatcher.platformBrightness,
   };
   SystemChrome.setSystemUIOverlayStyle(novelSystemUiStyle(brightness));
-  final repository = LocalPlatform.fileActions
-      ? await openApplicationLibrary(network: network)
-      : const DemoNovelRepository();
   if (repository is OfflineNovelRepository) {
     ReaderIllustrationCache.shared.offlineReader =
         repository.cache.readIllustration;
@@ -97,50 +137,30 @@ Future<void> main() async {
           : null;
     };
   }
-  final customSpeech = LocalPlatform.listening ? CustomSpeechSettings() : null;
-  await customSpeech?.load();
-  final listening = LocalPlatform.listening
+  final listening = audio != null
       ? ListeningController(
           repository: repository,
-          audio: await SpeechAudioCache.forApp(
-            customSpeech: customSpeech,
-            network: network,
-          ),
+          audio: audio,
           customSpeech: customSpeech,
-          store: ListeningStore(await SharedPreferences.getInstance()),
+          store: ListeningStore(prefs),
           outputFactory: createListeningOutput,
         )
       : null;
-  runApp(
-    NovelApp(
-      state: state,
-      repository: repository,
-      listening: listening,
-      network: network,
-      updates: defaultTargetPlatform == TargetPlatform.android
-          ? AppUpdates(preferences: await SharedPreferences.getInstance())
-          : LocalPlatform.ios
-          ? AppUpdates(
-              preferences: await SharedPreferences.getInstance(),
-              platform: IOSUpdatePlatform(),
-              packageUpdates: false,
-              notificationAssetExtension: '.ipa',
-            )
-          : LocalPlatform.harmony
-          ? AppUpdates(
-              preferences: await SharedPreferences.getInstance(),
-              platform: HarmonyUpdatePlatform(),
-              packageUpdates: false,
-              notificationAssetExtension: '.hap',
-            )
-          : null,
-    ),
+  final app = NovelApp(
+    state: state,
+    repository: repository,
+    listening: listening,
+    network: network,
+    updates: defaultTargetPlatform == TargetPlatform.android
+        ? AppUpdates(preferences: prefs)
+        : null,
   );
   if (listening != null) {
     // Register media commands without allocating a player or blocking the first
     // frame. A service-created engine also gets a handler, with no auto-play.
     unawaited(prepareListeningService(listening).catchError((Object _) {}));
   }
+  return app;
 }
 
 class NovelApp extends StatefulWidget {
@@ -479,10 +499,6 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
       SystemChrome.setPreferredOrientations(
         force
             ? [DeviceOrientation.portraitUp]
-            // Flutter-OH maps an empty list to UNSPECIFIED, which leaves the
-            // main window portrait. All four enables system-lock-aware rotation.
-            : LocalPlatform.harmony
-            ? DeviceOrientation.values
             : [],
       ),
     );

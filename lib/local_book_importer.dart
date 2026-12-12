@@ -670,9 +670,7 @@ class LocalBookImporter extends ChangeNotifier {
       _session.status = fromScan ? scanResult!.summary : completed.summary;
       await releaseStaging();
       if (!automatic) {
-        for (final id in completed.bookIds) {
-          await library.setLocalBookHidden(id, false);
-        }
+        await library.setLocalBooksHidden(completed.bookIds, false);
       }
       if (!context.mounted || _disposed) return;
       if (automatic) {

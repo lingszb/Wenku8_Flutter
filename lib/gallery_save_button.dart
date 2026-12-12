@@ -1,17 +1,13 @@
+import 'app_ui.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-
-import 'harmony_gallery_save_button.dart';
-import 'local_platform.dart';
 
 String gallerySaveFailureMessage(Object error) =>
     error is PlatformException && error.message?.trim().isNotEmpty == true
     ? error.message!
     : '图片未保存到相册，请重试';
 
-/// The same user action across hosts. Harmony's actual native SaveButton grants
-/// a one-use photo write; it must remain visible, solid and unobscured.
-/// Give the native control at least [minimumWidth] × [height] logical pixels.
 class GallerySaveButton extends StatefulWidget {
   const GallerySaveButton({
     super.key,
@@ -36,14 +32,12 @@ class GallerySaveButton extends StatefulWidget {
 }
 
 class _GallerySaveButtonState extends State<GallerySaveButton> {
-  MethodChannel? _native;
   bool _saving = false;
   bool get _enabled => widget.enabled && !_saving;
 
   Future<void> _save(String? token) async {
     if (!_enabled) return;
     setState(() => _saving = true);
-    _configure();
     try {
       await widget.onSave(token);
     } catch (error) {
@@ -60,82 +54,75 @@ class _GallerySaveButtonState extends State<GallerySaveButton> {
     } finally {
       if (mounted) {
         setState(() => _saving = false);
-        _configure();
       }
     }
   }
 
-  void _created(int id) {
-    _native?.setMethodCallHandler(null);
-    _native = MethodChannel('org.mewx.wenku8/gallery_save_button/$id');
-    _native!.setMethodCallHandler((call) async {
-      if (!mounted || !_enabled) return;
-      final arguments = call.arguments;
-      if (arguments is! Map) return;
-      if (call.method == 'authorized') {
-        final token = arguments['authorizationToken'];
-        if (token is String && token.isNotEmpty) await _save(token);
-      } else if (call.method == 'authorizationFailed') {
-        widget.onError(
-          PlatformException(
-            code: arguments['code'] as String? ?? 'gallery_permission',
-            message: arguments['message'] as String? ?? '未允许保存到相册，请重试',
-          ),
-        );
-      }
-    });
-    _configure();
-  }
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(_enabled ? () => _save(null) : null);
+}
 
-  void _configure() {
-    _native
-        ?.invokeMethod<void>('configure', {
-          'enabled': _enabled,
-          'foreground': widget.foreground.toARGB32(),
-          'background': widget.background.toARGB32(),
-        })
-        .catchError((Object error) {
-          if (mounted) {
-            widget.onError(
-              PlatformException(
-                code: 'gallery_unavailable',
-                message: '相册保存按钮尚未就绪，请重新打开此页面',
+/// One output toolbar. Each feature owns its own rendering and retry state.
+class ImageExportActions extends StatelessWidget {
+  const ImageExportActions({
+    super.key,
+    required this.busy,
+    required this.saveKey,
+    required this.shareKey,
+    required this.onSave,
+    required this.onShare,
+    required this.onError,
+    this.ready = true,
+    this.paged = false,
+  });
+  final bool busy, ready, paged;
+  final Key saveKey, shareKey;
+  final Future<void> Function(String?) onSave;
+  final VoidCallback onShare;
+  final ValueChanged<PlatformException> onError;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final stacked =
+          box.maxWidth < MediaQuery.textScalerOf(context).scale(14) * 12 + 80;
+      final width = stacked ? box.maxWidth : (box.maxWidth - 10) / 2;
+      return Wrap(
+        spacing: 10,
+        runSpacing: 6,
+        children: [
+          SizedBox(
+            width: width,
+            child: GallerySaveButton(
+              enabled: ready && !busy,
+              foreground: const Color(0xffffffff),
+              background: const Color(0xff25685a),
+              onSave: onSave,
+              onError: onError,
+              builder: (press) => GlassTextButton(
+                key: saveKey,
+                onPressed: press,
+                child: AppText(
+                  busy
+                      ? '正在生成…'
+                      : paged
+                      ? '保存此页图片'
+                      : '保存图片',
+                ),
               ),
-            );
-          }
-        });
-  }
-
-  @override
-  void didUpdateWidget(GallerySaveButton oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.enabled != widget.enabled ||
-        oldWidget.foreground != widget.foreground ||
-        oldWidget.background != widget.background) {
-      _configure();
-    }
-  }
-
-  @override
-  void dispose() {
-    _native?.setMethodCallHandler(null);
-    _native = null;
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!LocalPlatform.harmony) {
-      return widget.builder(_enabled ? () => _save(null) : null);
-    }
-    return SizedBox(
-      height: GallerySaveButton.height,
-      child: harmonyGallerySaveButtonView(
-        enabled: _enabled,
-        foreground: widget.foreground,
-        background: widget.background,
-        onCreated: _created,
-      ),
-    );
-  }
+            ),
+          ),
+          SizedBox(
+            width: width,
+            child: GlassTextButton(
+              key: shareKey,
+              onPressed: ready && !busy ? onShare : null,
+              child: AppText(paged ? '分享此页' : '分享图片'),
+            ),
+          ),
+        ],
+      );
+    },
+  );
 }

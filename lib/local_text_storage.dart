@@ -53,8 +53,14 @@ Future<int> localTextByteLength(File plain) async {
   ).fold<int>(0, (size, chunk) => size + chunk.length);
 }
 
+// Chapter files are written on the import critical path. Keep the same
+// gzip format but bound compression effort; the original is never re-encoded.
+final _chapterCodec = GZipCodec(level: 2);
+
 void writeCompressedLocalText(File plain, String text) =>
-    File('${plain.path}.gz').writeAsBytesSync(gzip.encode(utf8.encode(text)));
+    File('${plain.path}.gz').writeAsBytesSync(
+      _chapterCodec.encode(utf8.encode(text)),
+    );
 
 /// Stream comparison is needed before deleting a readable copy. Chunk sizes may
 /// differ after decompression; no second whole-book buffer or digest is needed.

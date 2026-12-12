@@ -254,6 +254,57 @@ void main() {
     PaintingBinding.instance.imageCache.clear();
   });
 
+  testWidgets('comic warmup reads the visible page first and pairs neighbours', (
+    tester,
+  ) async {
+    final bytes = await _pixels(tester);
+    final root = LocalBookMedia.root;
+    final single = LocalBookMedia.externalImage;
+    final batch = LocalBookMedia.externalImages;
+    final headers = LocalBookMedia.externalDimensions;
+    final warnings = LocalBookMedia.importWarnings;
+    final cache = ReaderIllustrationCache();
+    addTearDown(() {
+      LocalBookMedia.root = root;
+      LocalBookMedia.externalImage = single;
+      LocalBookMedia.externalImages = batch;
+      LocalBookMedia.externalDimensions = headers;
+      LocalBookMedia.importWarnings = warnings;
+      cache.clearMemory();
+      PaintingBinding.instance.imageCache.clear();
+    });
+    LocalBookMedia.root = Directory('.tmp/verification/comic-unused');
+    final calls = <List<String>>[];
+    LocalBookMedia.externalImage = (_, name) async {
+      calls.add([name]);
+      return bytes;
+    };
+    LocalBookMedia.externalImages = (_, names) async {
+      calls.add(names);
+      return {
+        for (final name in names)
+          name: LocalBookImageResult.success(Uint8List.fromList(bytes)),
+      };
+    };
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    final context = tester.element(find.byType(ScaffoldMessenger));
+    await tester.runAsync(() async {
+      for (var i = 0; i < 2; i++) {
+        await cache.prefetch(
+          const [_first, _second, 'wenku-local://1610612736/img-3.jpg'],
+          context: context,
+          available: const Size(400, 800),
+          current: () => true,
+        );
+      }
+    });
+    expect(calls, [
+      ['img-1.jpg'],
+      ['img-2.jpg', 'img-3.jpg'],
+    ]);
+    expect(cache.encodedBytes, lessThanOrEqualTo(cache.maxBytes));
+  });
+
   testWidgets('page turns and resume warm the current spread first', (
     tester,
   ) async {

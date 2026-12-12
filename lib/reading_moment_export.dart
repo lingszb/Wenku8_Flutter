@@ -46,6 +46,14 @@ Future<Uint8List> renderReadingMomentPresentationPng(
   ]);
   if (!context.mounted) throw StateError('纪念弹窗已关闭');
 
+  return renderReadingCardPng(
+    context,
+    ReadingMomentContent(presentation: presentation.withArtwork(artwork)),
+  );
+}
+
+/// Share a bounded offscreen renderer across moments and reading reports.
+Future<Uint8List> renderReadingCardPng(BuildContext context, Widget card) async {
   const canvas = Size(386, 8192);
   final theme = Theme.of(context);
   final media = MediaQuery.of(context).copyWith(
@@ -91,9 +99,7 @@ Future<Uint8List> renderReadingMomentPresentationPng(
                 style: theme.textTheme.bodyMedium!,
                 child: SizedBox(
                   width: canvas.width,
-                  child: ReadingMomentContent(
-                    presentation: presentation.withArtwork(artwork),
-                  ),
+                  child: card,
                 ),
               ),
             ),
@@ -119,7 +125,7 @@ Future<Uint8List> renderReadingMomentPresentationPng(
     await Future<void>.delayed(Duration.zero);
     flush();
     if (boundary.size.height >= canvas.height) {
-      throw const FormatException('纪念内容过长，无法完整生成图片');
+      throw const FormatException('内容过长，无法完整生成图片');
     }
     return await renderReadingMomentPng(boundary);
   } finally {
@@ -156,10 +162,10 @@ Future<Uint8List> renderReadingMomentPng(RenderRepaintBoundary content) async {
   final image = await content.toImage(pixelRatio: ratio);
   try {
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-    if (bytes == null) throw const FormatException('纪念图片未能生成');
+    if (bytes == null) throw const FormatException('图片未能生成');
     final png = bytes.buffer.asUint8List();
     if (png.length > 12 * 1024 * 1024) {
-      throw const FormatException('纪念内容过长，图片超过保存上限');
+      throw const FormatException('内容过长，图片超过保存上限');
     }
     return png;
   } finally {

@@ -74,7 +74,6 @@ abstract final class AppHaptics {
   static final _clock = Stopwatch()..start();
   static Duration Function() _now = () => _clock.elapsed;
   static HapticGate _gate = HapticGate();
-  static bool get _isHarmony => defaultTargetPlatform.name == 'ohos';
 
   /// Call only for a committed user interaction or its visible outcome. Loading,
   /// restored settings, background downloads and automatic page turns stay quiet.
@@ -91,9 +90,7 @@ abstract final class AppHaptics {
   /// Host diagnostics only; this never claims that a physical motor fired.
   static Future<Map<Object?, Object?>?> capabilities() async {
     if (kIsWeb ||
-        (defaultTargetPlatform != TargetPlatform.android &&
-            defaultTargetPlatform != TargetPlatform.iOS &&
-            !_isHarmony)) {
+        (defaultTargetPlatform != TargetPlatform.android)) {
       return null;
     }
     try {
@@ -112,9 +109,7 @@ abstract final class AppHaptics {
     HapticPreferences? preferences,
   }) {
     if (cue == null || !context.mounted || kIsWeb) return;
-    if (defaultTargetPlatform != TargetPlatform.android &&
-        defaultTargetPlatform != TargetPlatform.iOS &&
-        !_isHarmony) {
+    if (defaultTargetPlatform != TargetPlatform.android) {
       return;
     }
     final lifecycle = WidgetsBinding.instance.lifecycleState;

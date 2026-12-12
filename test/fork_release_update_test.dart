@@ -1,7 +1,20 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wenku8_flutter/updates/app_updates.dart';
 
 void main() {
+  test('installed version and highlights match the latest changelog', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    expect(pubspec.split('\n'), contains('version: $currentAppVersion+$currentAppBuild'));
+    final latest = File('CHANGELOG.md').readAsStringSync().split('\n## ')[1];
+    expect(latest.split('\n').first.split(' ').first, currentAppVersion);
+    final notes = currentReleaseNotes
+        .split('### 本次更新\n').last
+        .split('\n### ').first.trim();
+    expect(notes, latest.substring(latest.indexOf('\n')).trim());
+  });
+
   const name = 'wenku8-0.5.7-arm64-v8a.apk';
   Map<String, dynamic> release({
     String repository = 'lingszb/Wenku8_Flutter',

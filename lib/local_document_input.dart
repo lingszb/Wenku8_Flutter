@@ -73,18 +73,18 @@ class LocalDocumentInput {
 /// Both entry points take a 64-bit file offset. Darwin exposes it as `off_t`
 /// on mmap; Android needs mmap64's `off64_t`, including on 32-bit devices.
 String localDocumentMmapSymbol(String operatingSystem) =>
-    operatingSystem == 'ios' || operatingSystem == 'macos' ? 'mmap' : 'mmap64';
+    operatingSystem == 'macos' ? 'mmap' : 'mmap64';
 
 /// The raw reader retains a 64-bit offset on 32-bit Android as well.
 String localDocumentPreadSymbol(String operatingSystem) =>
-    operatingSystem == 'ios' || operatingSystem == 'macos'
+    operatingSystem == 'macos'
     ? 'pread'
     : 'pread64';
 
 /// libc's thread-local errno entry points differ between Darwin, Bionic and
-/// the musl libc used by Harmony/Linux. It is used only to retry EINTR.
+/// Linux test hosts. It is used only to retry EINTR.
 String localDocumentErrnoSymbol(String operatingSystem) =>
-    operatingSystem == 'ios' || operatingSystem == 'macos'
+    operatingSystem == 'macos'
     ? '__error'
     : operatingSystem == 'android'
     ? '__errno'

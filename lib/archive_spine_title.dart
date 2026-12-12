@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'app_ui.dart';
 
+final _latinRun = RegExp(r'^[\x20-\x7e]+$');
+
 /// Keep Latin words together instead of printing one letter on each line.
 List<String> archiveSpineRuns(String title) {
   final runs = <String>[];
@@ -11,7 +13,7 @@ List<String> archiveSpineRuns(String title) {
   }
 
   for (final glyph in title.characters) {
-    if (RegExp(r'^[\x20-\x7e]+$').hasMatch(glyph)) {
+    if (_latinRun.hasMatch(glyph)) {
       latin += glyph;
     } else {
       flush();
@@ -39,7 +41,7 @@ class ArchiveSpineTitle extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           for (final run in runs.take(7))
-            RegExp(r'^[\x20-\x7e]+$').hasMatch(run)
+            _latinRun.hasMatch(run)
                 ? RotatedBox(
                     quarterTurns: 1,
                     child: AppText(

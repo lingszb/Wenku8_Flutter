@@ -218,6 +218,10 @@ class ReadingReportOptions {
     }
   }
 
-  Future<void> save() async => (await SharedPreferences.getInstance())
-      .setString(preferenceKey, jsonEncode(toJson()));
+  Future<void> save() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setString(preferenceKey, jsonEncode(toJson()))) {
+      throw StateError('报告设置保存失败');
+    }
+  }
 }

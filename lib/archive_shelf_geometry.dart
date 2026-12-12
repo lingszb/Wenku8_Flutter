@@ -22,8 +22,11 @@ abstract final class ArchiveShelfGeometry {
   }
 
   static Offset origin(double cover, double height, double weight) {
-    final pull = pullDistance(cover) * weight * (1.24 - .24 * weight);
-    final lift = weight * weight * (3 - 2 * weight);
+    // Clear the neighbouring boards before lifting. Both axes use the
+    // same reversible gesture and settle with zero slope at full extension.
+    final pull = pullDistance(cover) * weight * (2 - weight);
+    final t = ((weight - .10) / .90).clamp(0.0, 1.0);
+    final lift = t * t * (3 - 2 * t);
     return Offset(
       -pull * depthX,
       baseY(cover, height) - pull * depthY - height * .60 * lift,

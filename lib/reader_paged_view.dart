@@ -90,6 +90,15 @@ class ReaderPagedController {
   int get pageCount => _owner?._pagination?.pages.length ?? 0;
   Size? get pageSize => _owner?._pagination?.size;
   int get pagesPerSpread => _owner?._bookLayout?.count ?? 1;
+  Iterable<ReaderLeaf> get visibleLeaves sync* {
+    final owner = _owner;
+    final pages = owner?._pagination?.pages;
+    if (owner == null || pages == null || !ready) return;
+    for (final index in owner._visiblePages) {
+      if (index >= 0 && index < pages.length) yield pages[index];
+    }
+  }
+
   List<int> get visiblePages => _owner?._visiblePages ?? const [];
   @visibleForTesting
   int get debugLayoutGeneration => _owner?._generation ?? 0;
