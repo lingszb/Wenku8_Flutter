@@ -140,6 +140,50 @@ void main() {
     },
   );
 
+  testWidgets('looping shelf bounds its pool across negative and positive laps', (
+    tester,
+  ) async {
+    final books = List.generate(
+      100,
+      (i) => Novel(
+        id: i + 1,
+        title: 'Loop ${i + 1}',
+        author: '',
+        genre: '',
+        summary: '',
+        colors: const [],
+      ),
+    );
+    int? opened;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ArchiveFileCarousel(
+          books: books,
+          reduceMotion: true,
+          onOpen: (book, _) => opened = book.id,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final scene = tester.renderObject<ArchiveShelfSceneRender>(
+      find.byElementPredicate(
+        (e) => e is RenderObjectElement && e.renderObject is ArchiveShelfSceneRender,
+      ),
+    );
+    final scroll = tester.state<ScrollableState>(
+      find.byKey(const ValueKey('archive-file-carousel')),
+    );
+    for (final lane in [-101, -1, 0, 99, 100, 203]) {
+      scroll.position.jumpTo(lane * scene.debugPitch);
+      await tester.pumpAndSettle();
+      expect(scene.debugPoolCount, lessThan(50));
+      expect(scene.debugPaintOrder, contains(scene.debugCentreSlot));
+      await tester.tap(find.byKey(const ValueKey('archive-shelf-open')));
+      expect(opened, lane % 100 + 1);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   test(
     'legacy display defaults and independent preferences survive reload',
     () async {

@@ -65,6 +65,8 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   late final ValueNotifier<int> _active;
   late final ValueNotifier<int> _window;
   static const _windowStride = 8;
+  // Floor division keeps negative lanes in the same half-open window.
+  int _windowFor(int lane) => (lane / _windowStride).floor();
   int? _targetIndex;
   int _command = 0;
   bool _reduced = false;
@@ -97,7 +99,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     );
     _entrance.addListener(_pose.inkChanged);
     _active = ValueNotifier(initialIndex);
-    _window = ValueNotifier(initialIndex ~/ _windowStride);
+    _window = ValueNotifier(_windowFor(initialIndex));
   }
 
   @override
@@ -138,7 +140,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       _pose.move(_pose.logicalFocus);
     }
     _active.value = _pose.logicalFocus.round();
-    _window.value = _active.value ~/ _windowStride;
+    _window.value = _windowFor(_active.value);
     if (widget.reduceMotion) _finishEntrance();
   }
 
@@ -148,7 +150,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     final lane = _pose.logicalFocus.round();
     if (_active.value != lane) {
       _active.value = lane;
-      _window.value = lane ~/ _windowStride;
+      _window.value = _windowFor(lane);
     }
     if (!_hapticGesture || widget.books.length < 2) return;
     // 0.4.6's click belonged to the approaching book centre, not to the
@@ -173,7 +175,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
         _scroll?.position.isScrollingNotifier.value == false) {
       _open(index);
     } else {
-      unawaited(_centre(_pose.logicalLane(index)));
+      unawaited(_centre(index));
     }
   }
 
@@ -314,19 +316,15 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                           ValueListenableBuilder<int>(
                             valueListenable: _window,
                             builder: (context, window, _) {
-                              // Finite shelves can contain the whole library.
-                              // Keep complete scroll bounds but only mount the
-                              // neighboring lanes, with one stride of overscan.
+                              // Keep physical slots stable across a wrap. Only
+                              // the book lookup uses modulo, so even a large
+                              // repeating collection mounts one window.
                               final anchor = window * _windowStride;
-                              final first = _pose.repeatFill
-                                  ? 0
-                                  : math.max(0, anchor - _pose.edgeSlots);
-                              final end = _pose.repeatFill
-                                  ? _pose.poolCount
-                                  : math.min(
-                                      _pose.count,
-                                      anchor + _windowStride + _pose.edgeSlots,
-                                    );
+                              final low = anchor - _pose.edgeSlots;
+                              final high = anchor + _windowStride + _pose.edgeSlots;
+                              final loop = _pose.repeatFill && _pose.count > 1;
+                              final first = loop ? low : math.max(0, low);
+                              final end = loop ? high : math.min(_pose.count, high);
                               return _ShelfRow(
                                 offset: offset,
                                 pose: _pose,
@@ -1317,21 +1315,11 @@ class _WavePose extends ChangeNotifier {
           SchedulerBinding.instance.currentSystemFrameTimeStamp,
           1 - inkProgress(index),
         );
-  double get focus => count < 2
-      ? 0
-      : repeatFill
-      ? edgeSlots + logicalFocus % count
-      : logicalFocus;
-  int get poolCount => count < 2 || !repeatFill ? count : count + edgeSlots * 2;
+  double get focus => count < 2 ? 0 : logicalFocus;
   int bookIndex(int slot) => count < 2
       ? 0
       : repeatFill
-      ? (slot - edgeSlots) % count
-      : slot.clamp(0, count - 1);
-  int logicalLane(int slot) => count < 2
-      ? 0
-      : repeatFill
-      ? (logicalFocus / count).floor() * count + slot - edgeSlots
+      ? slot % count
       : slot.clamp(0, count - 1);
   static const depthX = ArchiveShelfGeometry.depthX;
   static const depthY = ArchiveShelfGeometry.depthY;
