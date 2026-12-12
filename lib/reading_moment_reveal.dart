@@ -22,8 +22,7 @@ class ReadingMomentReveal extends StatelessWidget {
     child: child,
     builder: (context, child) {
       final progress = animation.value;
-      // The static endpoint must be a genuine untransformed surface, including
-      // Harmony's visible native photo-save control added after the reveal.
+      // The static endpoint must be a genuine untransformed surface.
       if (progress >= 1) return child!;
       final arrival = Curves.easeInOutCubic.transform(
         (progress / .45).clamp(0.0, 1.0),

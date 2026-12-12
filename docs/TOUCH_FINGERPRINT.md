@@ -28,4 +28,4 @@
 - `reading_touch_page.dart`：入口、开关、静态热图、左右分布和清空。
 - `pages.dart`：在现有 `ReaderTapSurface` 外接入采集，复用正文活动资格与选择状态。
 
-Android、iOS 和 HarmonyOS 使用同一份 Dart 实现，不增加原生权限或通道。
+Android 使用 Dart 实现，不增加原生权限或通道。

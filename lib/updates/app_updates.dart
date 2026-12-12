@@ -15,8 +15,8 @@ const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
   defaultValue: 'lingszb/Wenku8_Flutter',
 );
-const currentAppVersion = '0.1.5';
-const currentAppBuild = 6;
+const currentAppVersion = '0.1.6';
+const currentAppBuild = 7;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(this.major, this.minor, this.patch, [this.build = 0]);

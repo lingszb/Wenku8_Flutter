@@ -13,16 +13,11 @@ const releaseRightsNotice =
     '小说、封面和插图归各自权利人所有。请仅使用有权访问的内容，遵守来源网站规则，不得绕过访问限制、破解 DRM，或未经许可传播、出售内容。';
 const releaseReadingNotice = '**书籍目录、正文、封面和插图从本地导入文件或已有历史缓存读取。**';
 const releaseMaintenanceNotice = '项目以稳定维护为主，后续非必要不再发版。';
-const _startup = '等待窗口尺寸就绪后显示首页，Android 12 及以上增加系统启动画面的短暂斜向淡出。';
-const _shelf = '快速滑动立体书架时复用相邻窗口中的书籍，减少集中重建。';
-const _batch = '批量移动和单本配置共用分类面板，新建自定义分类入口移至列表上方。';
-const _report = '阅读报告可点日期切换区间，查看日均和热力说明，并保存或分享汇总图片。';
-const _changes = [
-  _report,
-  _startup,
-  _shelf,
-  _batch,
-];
+const _report = '阅读报告支持四款配色与可关闭的自定义签名，统计页和报告共用日期选择。';
+const _volume = '新增阅读页数和字数，按前台停留的可见内容统计，历史记录不补算。';
+const _library = '统一书籍移除、封面来源与图片导出操作，书籍配置支持书名正则匹配番外。';
+const _platform = '本项目仅维护 Android 版本。';
+const _changes = [_report, _volume, _library, _platform];
 const _androidInstall = '**Android ARM64**：已安装同签名正式版的用户可直接覆盖更新。';
 const _backup = '升级、整理存储或同步前，请先备份重要书籍和阅读记录。';
 const publicReleaseNotes =
@@ -42,9 +37,9 @@ $releaseReadingNotice
 ### 本次更新
 
 - $_report
-- $_startup
-- $_shelf
-- $_batch
+- $_volume
+- $_library
+- $_platform
 
 ### 后续维护
 

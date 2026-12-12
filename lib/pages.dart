@@ -510,7 +510,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   Widget build(BuildContext context) => _HomeRouteBinding(
     onChanged: _routeChanged,
     child: PrimaryScrollController(
-      // The scaffold's iOS status-bar scroll action follows the visible page.
+      // The scaffold's status-bar scroll action follows the visible page.
       // Search has its own position and must not also move the retained tab.
       controller: _searchMounted ? _searchScroll : _tabScrolls[_tab],
       automaticallyInheritForPlatforms: _scrollPlatforms,
@@ -8129,7 +8129,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   void _prepareRestore(ReadingPosition position, {bool alignStart = false}) {
     // Rotation/safe-area changes must resume at the saved source sentence,
-    // rather than the beginning of a newly packed iOS page.
+    // rather than the beginning of a newly packed page.
     _restoreAlignStart = alignStart;
     _restorePending = _resolveContentPosition(position);
     _restoreQueued = false;
@@ -10749,6 +10749,7 @@ class _ReaderPageState extends State<ReaderPage>
       onNotification: (notification) {
         if (notification.depth != 0) return false;
         if (notification is ScrollStartNotification) {
+          _volumeTimer?.cancel();
           _idleSave?.cancel();
           if (notification.dragDetails != null) {
             _scrollAdvanceOrigin = notification.metrics.pixels;

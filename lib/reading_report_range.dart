@@ -79,8 +79,6 @@ class _ReadingReportDateSheetState extends State<ReadingReportDateSheet> {
     final previous = _editingEnd ? _end : _start;
     if (DateUtils.isSameDay(previous, date)) return;
     setState(() => _editingEnd ? _end = date : _start = date);
-    // Cupertino supplies its own tick on iOS only. Other mobile hosts reuse
-    // the app's immediate, bounded adjustment cue, never a second iOS pulse.
     if (LocalPlatform.android) {
       AppHaptics.play(context, HapticCue.detent);
     }

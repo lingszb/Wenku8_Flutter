@@ -1057,55 +1057,15 @@ class _QuoteCardPageState extends State<QuoteCardPage> {
               ],
             ),
             const SizedBox(height: 16),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              alignment: WrapAlignment.center,
-              children: [
-                ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    minWidth: GallerySaveButton.minimumWidth,
-                    minHeight: GallerySaveButton.height,
-                    maxWidth: 180,
-                  ),
-                  child: GallerySaveButton(
-                    enabled:
-                        !_busy &&
-                        _cards.isNotEmpty &&
-                        _previewReady &&
-                        (!_watermark || _icon != null),
-                    foreground: Theme.of(context).colorScheme.surface,
-                    background: Theme.of(context).colorScheme.onSurface,
-                    onSave: (token) =>
-                        _export(false, authorizationToken: token),
-                    onError: (error) => setState(
-                      () => _error = gallerySaveFailureMessage(error),
-                    ),
-                    builder: (onPressed) => GlassTextButton(
-                      key: const ValueKey('quote-save-image'),
-                      onPressed: onPressed,
-                      child: AppText(
-                        _busy
-                            ? '正在生成…'
-                            : _cards.length > 1
-                            ? '保存此页图片'
-                            : '保存图片',
-                      ),
-                    ),
-                  ),
-                ),
-                GlassTextButton(
-                  key: const ValueKey('quote-share-image'),
-                  onPressed:
-                      _busy ||
-                          _cards.isEmpty ||
-                          !_previewReady ||
-                          (_watermark && _icon == null)
-                      ? null
-                      : () => _export(true),
-                  child: AppText(_cards.length > 1 ? '分享此页' : '分享图片'),
-                ),
-              ],
+            ImageExportActions(
+              busy: _busy,
+              ready: _cards.isNotEmpty && _previewReady && (!_watermark || _icon != null),
+              paged: _cards.length > 1,
+              saveKey: const ValueKey('quote-save-image'),
+              shareKey: const ValueKey('quote-share-image'),
+              onSave: (token) => _export(false, authorizationToken: token),
+              onShare: () => _export(true),
+              onError: (error) => setState(() => _error = gallerySaveFailureMessage(error)),
             ),
             FeatureError(_artworkError ?? _error),
             if (_artworkError != null && _artwork != null)

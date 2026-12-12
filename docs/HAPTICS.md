@@ -36,6 +36,6 @@ showNovelFeedback(context, '链接已复制', haptic: HapticCue.success);
 
 Android 标准档的普通点击、翻页和刻度继续使用 `CLOCK_TICK`；长按用 `LONG_PRESS`，边界用 `CONTEXT_CLICK`，完成/失败用系统确认/拒绝预设。轻／强档在 Android 12 及以上使用设备支持的短促 TICK／CLICK primitive，通过缩放强度调整，不拉长时间；成功与失败保持短促的不同节奏。硬件不支持时使用系统语义预设。`VIBRATE` 权限只用于这个可调效果，Android 13 及以上标记为 `USAGE_TOUCH` 由系统控制触感开关，旧版本检查触感设置，均不使用忽略系统设置的标志。原生拒绝播放后不追加备用振动。[Android 触觉兼容性](https://developer.android.com/develop/ui/views/haptics/haptics-apis)
 
-iOS 标准档沿用选择、短触、长按和结果反馈；轻／强档使用 impact intensity。结果提示保持系统成功／警告／失败语义，因其没有强度接口，该分类只显示开关和试振。实际强度随设备和系统设置调整。
+
 
 维护入口：`lib/app_haptics.dart`、`lib/app_ui.dart`、`lib/glass_controls.dart`、`AppHapticsPlugin.kt` 和 `ios/Runner/AppDelegate.swift`。回归覆盖有效动作、微调、连续刻度、弹层关闭、滚动边界、无障碍、取消和后台静默；物理手感由真机体验确认。

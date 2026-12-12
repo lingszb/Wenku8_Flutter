@@ -27,7 +27,6 @@ abstract final class DockLayout {
       bottomPaddingOf(context, viewPadding: true) +
       (contentHeight ?? heightOf(context));
 
-  /// iOS reuses the home-indicator gutter instead of adding spacing twice.
   static double bottomPaddingOf(
     BuildContext context, {
     bool viewPadding = false,
