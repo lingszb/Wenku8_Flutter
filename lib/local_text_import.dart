@@ -24,6 +24,7 @@ Stream<LocalTextLine> localTextLines(
 }) async* {
   var tail = '', split = false, first = true;
   var position = offset, tailStart = offset;
+  final newline = RegExp(r'[\r\n]');
   await for (var chunk in chunks) {
     if (first) {
       if (chunk.isEmpty) continue;
@@ -35,10 +36,10 @@ Stream<LocalTextLine> localTextLines(
       first = false;
     }
     var start = 0;
-    for (final end in [
-      ...RegExp(r'[\r\n]').allMatches(chunk).map((m) => m.start),
-      chunk.length,
-    ]) {
+    // Keep CR and LF as separate source offsets even across chunk edges.
+    final breaks = newline.allMatches(chunk).iterator;
+    while (start <= chunk.length) {
+      final end = breaks.moveNext() ? breaks.current.start : chunk.length;
       final value = tail + chunk.substring(start, end);
       final valueStart = tail.isEmpty ? position + start : tailStart;
       var at = 0;

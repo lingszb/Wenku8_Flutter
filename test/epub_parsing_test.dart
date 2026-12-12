@@ -11,6 +11,7 @@ import 'package:wenku8_flutter/catalog.dart';
 import 'package:wenku8_flutter/epub_image_styles.dart';
 import 'package:wenku8_flutter/library_state.dart';
 import 'package:wenku8_flutter/local_books.dart';
+import 'package:wenku8_flutter/local_text_import.dart';
 import 'package:wenku8_flutter/offline_cache.dart';
 import 'package:wenku8_flutter/offline_repository.dart';
 import 'package:wenku8_flutter/pages.dart';
@@ -91,6 +92,21 @@ ImportedBook _sample() =>
     parseLocalBook(LocalBookInput('sample.epub', _zip(_sampleFiles())));
 
 void main() {
+  test('streaming TXT keeps BOM, CRLF and split surrogate offsets', () async {
+    final text = '\uFEFF书\r\n${'字' * 3999}🌙尾';
+    final lines = await localTextLines(
+      Stream.fromIterable([text.substring(0, 3), text.substring(3)]),
+    ).toList();
+    expect(lines.map((line) => (line.start, line.end)), [
+      (1, 2),
+      (3, 3),
+      (4, 4003),
+      (4003, 4006),
+    ]);
+    expect(lines.last.text, '🌙尾');
+    expect(lines.last.heading, isFalse);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
