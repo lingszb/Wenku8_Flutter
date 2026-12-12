@@ -199,7 +199,7 @@ class ReadingReportCard extends StatelessWidget {
       color: colors.surface,
       child: Padding(
         padding: const EdgeInsets.all(20),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           if (showHeading) ...[
             Text('纸间  /  阅读报告', style: theme.textTheme.titleMedium),
             Text(rangeLabel),

@@ -65,7 +65,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   late final _WavePose _pose;
   late final ValueNotifier<int> _active;
   late final ValueNotifier<int> _window;
-  static const _windowStride = 6;
+  static const _windowStride = 8;
   // Floor division keeps negative lanes in the same half-open window.
   int _windowFor(int lane) => (lane / _windowStride).floor();
   int? _targetIndex;
@@ -1092,6 +1092,8 @@ class _ShelfCoverState extends State<_ShelfCover> {
   ReaderHandoffNavigation? _navigation;
   bool _reading = false;
   int _decodeWidth = 0;
+  // Focus changes should only toggle HeroMode. Keep the cover's image stream.
+  NovelCover? _face;
 
   @override
   void initState() {
@@ -1119,6 +1121,7 @@ class _ShelfCoverState extends State<_ShelfCover> {
       _reading = reading;
       _selected = _focused;
     });
+    if (reading) _face = null;
     if (!reading || _decodeWidth <= 0) return;
     final bytes = LocalBookMedia.peek(widget.book.coverUrl);
     if (bytes == null) return;
@@ -1140,6 +1143,7 @@ class _ShelfCoverState extends State<_ShelfCover> {
   @override
   void didUpdateWidget(_ShelfCover oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _face = null;
     if (oldWidget.pose != widget.pose) {
       oldWidget.pose.removeListener(_changed);
       widget.pose.addListener(_changed);
@@ -1174,7 +1178,7 @@ class _ShelfCoverState extends State<_ShelfCover> {
         height: widget.height,
         child: HeroMode(
           enabled: _focused && !widget.reduced,
-          child: NovelCover(
+          child: _face ??= NovelCover(
             widget.book,
             width: widget.width,
             height: widget.height,

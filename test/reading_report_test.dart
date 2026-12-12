@@ -47,7 +47,7 @@ void main() {
     final header = ByteData.sublistView(png!);
     expect(header.getUint32(0), 0x89504e47);
     expect(header.getUint32(16), inInclusiveRange(1, 1080));
-    expect(header.getUint32(20), inInclusiveRange(1, 8192));
+    expect(header.getUint32(20), inInclusiveRange(1, 4500));
     expect(tester.takeException(), isNull);
   });
 }

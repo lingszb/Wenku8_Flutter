@@ -48,7 +48,7 @@ jobs:
       - name: Compare fixed shelf traces for the performance PR
         if: github.event.pull_request.number == 37
         run: |
-          for rev in 36cb73f13fab84965750ad99a9a89252400a5f1f 49f51032289a26d5b21910f93c6788f7a97f154d HEAD; do
+          for rev in efea5e437b2e84e2c4770bb294e28e619cc667fd 34199ae7d76de4cb0bee7ddce77c699c639855d9 36cb73f13fab84965750ad99a9a89252400a5f1f HEAD; do
             echo "SHELF_REV $rev"
             dir=$(mktemp -d)
             git archive "$rev" | tar -x -C "$dir"
