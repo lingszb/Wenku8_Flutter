@@ -121,6 +121,7 @@ class ReaderIllustrationCache {
     Iterable<String> prioritize = const [],
     bool retainPriority = false,
   }) async {
+    if (!current()) return {};
     final local = urls.where((u) => u.startsWith('wenku-local:')).toSet();
     final preferred = <String>[];
     for (final url in prioritize) {
@@ -132,7 +133,10 @@ class ReaderIllustrationCache {
     // Small chapters fit in one existing read batch. Large chapters overlap
     // target bytes with metadata work instead of starting them after pagination.
     if (ordered.length > 4 && preferred.isNotEmpty) {
-      final reads = LocalBookMedia.loadBatch(preferred);
+      final reads = LocalBookMedia.loadBatch([
+        for (final url in preferred)
+          if (peek(url) == null && _pendingFor(url) == null) url,
+      ]);
       for (final url in preferred) {
         final request = _requestFor(
           url,
@@ -169,12 +173,13 @@ class ReaderIllustrationCache {
         _IllustrationSource(_epoch, _revision(entry.key), retain: false),
       );
     }
-    for (var start = 0; start < ordered.length && current(); start += 4) {
-      final batch = ordered.skip(start).take(4).toList();
+    // Indexed comic chapters often have no unresolved images at all.
+    final unresolved = ordered.where((url) => !result.containsKey(url)).toList();
+    for (var start = 0; start < unresolved.length && current(); start += 4) {
+      final batch = unresolved.skip(start).take(4).toList();
       final reads = LocalBookMedia.loadBatch([
         for (final url in batch)
-          if (!result.containsKey(url) &&
-              sizeOf(url) == null &&
+          if (sizeOf(url) == null &&
               peek(url) == null &&
               _pendingFor(url) == null)
             url,
@@ -187,7 +192,6 @@ class ReaderIllustrationCache {
       await Future.wait(
         batch.map((url) async {
           try {
-            if (result.containsKey(url)) return;
             if (sizeOf(url) case final size?) {
               result[url] = size;
               return;
@@ -273,10 +277,30 @@ class ReaderIllustrationCache {
     final ratio = MediaQuery.devicePixelRatioOf(context);
     final epoch = _epoch;
     bool active() => epoch == _epoch && current();
-    for (final url in urls.toSet().take(4)) {
+    final window = urls.toSet().take(4).toList();
+    final scheduled = <String, _IllustrationRead>{};
+    for (var i = 0; i < window.length; i++) {
       if (!context.mounted || !active()) return;
+      final url = window[i];
+      // Never make the first visible page wait for speculative I/O. Pair
+      // adjacent local reads after it, keeping pixel decoding sequential.
+      if (i > 0 && !scheduled.containsKey(url) && url.startsWith('wenku-local:')) {
+        final reads = LocalBookMedia.loadBatch([
+          for (final next in window.skip(i).take(2))
+            if (next.startsWith('wenku-local:') &&
+                peek(next) == null &&
+                _pendingFor(next) == null)
+              next,
+        ]);
+        for (final entry in reads.entries) {
+          final request = _requestFor(entry.key, input: entry.value, retain: false);
+          scheduled[entry.key] = request;
+          // A later page can fail before we finish decoding its neighbour.
+          unawaited(request.future.then<void>((_) {}, onError: (Object _) {}));
+        }
+      }
       try {
-        final request = _requestFor(url, retain: false);
+        final request = scheduled.remove(url) ?? _requestFor(url, retain: false);
         final bytes = await request.future;
         if (!context.mounted || !active() || !_current(url, request.source)) {
           return;
@@ -297,6 +321,13 @@ class ReaderIllustrationCache {
             devicePixelRatio: ratio,
           ),
         );
+        final key = await provider.obtainKey(ImageConfiguration.empty);
+        if (!context.mounted || !active() || !_current(url, request.source)) {
+          return;
+        }
+        if (PaintingBinding.instance.imageCache.statusForKey(key).keepAlive) {
+          continue;
+        }
         var failed = false;
         await precacheImage(
           provider,
