@@ -7,6 +7,7 @@
 | 文档 | 用途 |
 | --- | --- |
 | [v0.1.5 调研](V015_RESEARCH.md) | 功能缺口、交互草图、性能对照与建议验收条件（未排期） |
+| [液态玻璃与 Material 3](V015_GLASS_MOTION.md) | 材质链路、按压与 Dock 动效、对照实验及[离线示例](V015_GLASS_LAB.html) |
 | [功能与组件审计](FEATURE_AUDIT.md) | 同类入口差异、未实现与受限能力 |
 | [阅读性能与书架探索](READER_PERFORMANCE.md) | 优化范围、对照方法与进度 |
 | [纸页翻动优化 PRD](PAPER_TURN.md) | 动效范围、进度与验收 |
