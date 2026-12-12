@@ -471,7 +471,63 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
     }
   }
 
+  Widget _taskTabs(BuildContext context) {
+    final theme = Theme.of(context);
+    const tabs = [
+      (_BatchTask.volumes, ArchiveSymbol.layers, '合并分卷'),
+      (_BatchTask.category, ArchiveSymbol.grid, '批量分类'),
+      (_BatchTask.cover, ArchiveSymbol.image, '批量封面'),
+      (_BatchTask.archive, ArchiveSymbol.folder, '归档处理'),
+    ];
+    return LayoutBuilder(builder: (context, constraints) {
+      final scale = MediaQuery.textScalerOf(context).scale(13);
+      final columns = constraints.maxWidth >= (scale * 4 + 20) * 4 ? 4 : 2;
+      final width = (constraints.maxWidth - (columns - 1) * 6) / columns;
+      return Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final (task, icon, label) in tabs)
+            SizedBox(
+              width: width,
+              child: Semantics(
+                selected: _task == task,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 2),
+                    backgroundColor: _task == task
+                        ? theme.colorScheme.secondaryContainer
+                        : theme.colorScheme.surfaceContainerLow,
+                    foregroundColor: _task == task
+                        ? theme.colorScheme.onSecondaryContainer
+                        : theme.colorScheme.onSurfaceVariant,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  onPressed: _busy ? null : () => setState(() {
+                    _task = task;
+                    _results.clear();
+                  }),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ArchiveIcon.symbol(icon, size: 19),
+                      const SizedBox(height: 4),
+                      Text(label, textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 13)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    });
+  }
+
   Widget _actions(bool active) => Wrap(
+    alignment: WrapAlignment.center,
     spacing: 8,
     runSpacing: 8,
     children: switch (_task) {
@@ -525,7 +581,9 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                   book.id: index + 1,
               };
               final active = !_busy && positions.isNotEmpty;
-              return CustomScrollView(
+              final allVisible = visible.isNotEmpty &&
+                  visible.every((book) => positions.containsKey(book.id));
+              final list = CustomScrollView(
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 slivers: [
@@ -542,42 +600,8 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 4,
-                            children: [
-                              for (final (task, icon, label) in const [
-                                (
-                                  _BatchTask.volumes,
-                                  ArchiveSymbol.layers,
-                                  '合并分卷',
-                                ),
-                                (
-                                  _BatchTask.archive,
-                                  ArchiveSymbol.folder,
-                                  '归档处理',
-                                ),
-                                (
-                                  _BatchTask.category,
-                                  ArchiveSymbol.grid,
-                                  '批量分类',
-                                ),
-                                (_BatchTask.cover, ArchiveSymbol.image, '批量封面'),
-                              ])
-                                ChoiceChip(
-                                  avatar: ArchiveIcon.symbol(icon, size: 18),
-                                  label: Text(label),
-                                  showCheckmark: false,
-                                  selected: _task == task,
-                                  onSelected: _busy
-                                      ? null
-                                      : (_) => setState(() {
-                                          _task = task;
-                                          _results.clear();
-                                        }),
-                                ),
-                            ],
-                          ),
+                          _taskTabs(context),
+                          const SizedBox(height: 6),
                           if (_task == _BatchTask.archive)
                             Wrap(
                               spacing: 8,
@@ -605,41 +629,44 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                             onChanged: (_) => setState(() {}),
                           ),
                           Wrap(
+                            spacing: 8,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              TextButton(
-                                onPressed: _busy || visible.isEmpty
-                                    ? null
-                                    : () => setState(
-                                        () => _selected.addAll(
-                                          visible.map((book) => book.id),
-                                        ),
-                                      ),
-                                child: const Text('全选结果'),
+                              Text(
+                                '已选 ${positions.length} 本',
+                                style: Theme.of(context).textTheme.titleSmall,
                               ),
                               TextButton(
                                 onPressed: _busy || visible.isEmpty
                                     ? null
-                                    : () => setState(
-                                        () => _selected.removeAll(
-                                          visible.map((book) => book.id),
-                                        ),
-                                      ),
-                                child: const Text('取消选择结果'),
+                                    : () => setState(() {
+                                        final ids = visible.map((b) => b.id);
+                                        if (allVisible) {
+                                          _selected.removeAll(ids);
+                                        } else {
+                                          _selected.addAll(ids);
+                                        }
+                                      }),
+                                child: Text(allVisible ? '取消选择结果' : '全选结果'),
                               ),
-                              Text('已选 ${positions.length} 本'),
+                              if (positions.isNotEmpty)
+                                TextButton(
+                                  onPressed: _busy
+                                      ? null
+                                      : () => setState(_selected.clear),
+                                  child: const Text('清空'),
+                                ),
                             ],
                           ),
-                          _actions(active),
                           if (_task == _BatchTask.volumes && positions.isEmpty)
-                            const Padding(
-                              padding: EdgeInsets.only(top: 8),
-                              child: Text('未选书籍时，推荐合并会检查书架上的全部书籍。'),
+                            Text(
+                              '未勾选时推荐范围为整个书架，支持番外匹配。',
+                              style: Theme.of(context).textTheme.bodySmall,
                             ),
                           if (_task == _BatchTask.cover)
-                            const Padding(
-                              padding: EdgeInsets.only(top: 8),
-                              child: Text('勾选顺序即配图顺序。也可为所选书籍共用同一张图片。'),
+                            Text(
+                              '按勾选顺序配图，或为所选书籍共用一张封面。',
+                              style: Theme.of(context).textTheme.bodySmall,
                             ),
                           if (_busy) ...[
                             const SizedBox(height: 12),
@@ -673,7 +700,12 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                                     AppText(_results[index]),
                               ),
                             ),
-                          const Divider(height: 24),
+                          const SizedBox(height: 12),
+                          Text(
+                            '书籍列表 · ${visible.length} 本',
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                          const Divider(height: 16),
                           if (visible.isEmpty) const Text('当前范围没有书籍'),
                         ],
                       ),
@@ -692,8 +724,18 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                         final book = visible[index];
                         final position = positions[book.id];
                         return CheckboxListTile(
+                          key: ValueKey('batch-book-${book.id}'),
+                          controlAffinity: ListTileControlAffinity.leading,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                          selected: position != null,
+                          selectedTileColor: Theme.of(context)
+                              .colorScheme.secondaryContainer.withValues(alpha: .42),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                           value: position != null,
-                          title: Text(book.title),
+                          title: Text(book.title,
+                              maxLines: 2, overflow: TextOverflow.ellipsis),
                           subtitle: Text(
                             _task == _BatchTask.cover && position != null
                                 ? '队列第 $position 本 · ${book.author}'
@@ -713,6 +755,32 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                     ),
                   ),
                 ],
+              );
+              return Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 760),
+                  child: Column(
+                    children: [
+                      Expanded(child: list),
+                      if (MediaQuery.viewInsetsOf(context).bottom == 0)
+                        Material(
+                          color: Theme.of(context).colorScheme.surface,
+                          child: SafeArea(
+                            top: false,
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 8,
+                                ),
+                                child: _actions(active),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               );
             },
           ),
