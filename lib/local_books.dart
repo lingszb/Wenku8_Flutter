@@ -1785,6 +1785,31 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
         return bytes;
       }
 
+      // Keep at most the current chapter (bounded by the parser). Plates
+      // appended by subsequent spine entries share one write with the prose.
+      // Linked originals previously staged plain files and reopened every
+      // chapter for compression and verification after parsing.
+      final chapter = StringBuffer();
+      var chapterId = 0;
+      final codec = GZipCodec(level: 2);
+      void flushChapter() {
+        if (chapterId == 0) return;
+        final path = '${staging.path}/c$chapterId.txt';
+        final raw = utf8.encode(chapter.toString());
+        chapter.clear();
+        if (job.linkedOriginal != null && raw.length >= 256) {
+          final packed = codec.encode(raw);
+          if (packed.length < raw.length) {
+            if (!listEquals<int>(gzip.decode(packed), raw)) {
+              throw const FormatException('本地正文压缩校验失败，原正文已保留');
+            }
+            File('$path.gz').writeAsBytesSync(packed);
+            return;
+          }
+        }
+        File(path).writeAsBytesSync(raw);
+      }
+
       final stream = buffer?.stream ?? InputMemoryStream(job.input!.bytes);
       final recovered = job.recoverDamagedEpub
           ? readLocalBookArchiveForRecovery(stream, maxSize: 1024 * 1024 * 1024)
@@ -1809,12 +1834,13 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
         },
         recordImages: recordImages,
         saveBody: (index, body) {
-          File('${staging.path}/c$index.txt').writeAsStringSync(body);
+          flushChapter();
+          chapterId = index;
+          chapter.write(body);
         },
         appendBody: (index, body) {
-          File(
-            '${staging.path}/c$index.txt',
-          ).writeAsStringSync(body, mode: FileMode.append);
+          if (index != chapterId) throw const FormatException('插图章节顺序异常');
+          chapter.write(body);
         },
         saveImage: (name, image) {
           media[name] = image.name;
@@ -1826,6 +1852,7 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
           }
         },
       );
+      flushChapter();
       // Only image-heavy chapters use the bulk metadata path in the reader.
       // Short image chapters and ordinary prose must not pay for scanning an
       // entire book's illustrations at import time.
@@ -1969,12 +1996,6 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
     }
     for (final image in parsed.images.entries) {
       File('${staging.path}/${image.key}').writeAsBytesSync(image.value);
-    }
-    if (job.linkedOriginal != null) {
-      for (final chapter in parsed.novel.chapters) {
-        final body = File('${staging.path}/c${chapter.id}.txt');
-        if (await body.exists()) await compactLocalText(body);
-      }
     }
     if (media.isNotEmpty) {
       final indexValue = <String, dynamic>{

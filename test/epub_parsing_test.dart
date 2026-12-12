@@ -12,6 +12,8 @@ import 'package:wenku8_flutter/epub_image_styles.dart';
 import 'package:wenku8_flutter/library_state.dart';
 import 'package:wenku8_flutter/local_books.dart';
 import 'package:wenku8_flutter/local_text_import.dart';
+import 'package:wenku8_flutter/local_text_storage.dart';
+import 'package:wenku8_flutter/local_document_reference.dart';
 import 'package:wenku8_flutter/offline_cache.dart';
 import 'package:wenku8_flutter/offline_repository.dart';
 import 'package:wenku8_flutter/pages.dart';
@@ -316,6 +318,51 @@ void main() {
       expect(offset, text.length);
     },
   );
+
+  test('TXT chapter boundaries survive multiple line batches and chunks', () async {
+    final lines = List.generate(385, (i) => '第 $i 行 🌙');
+    final input = '第一章 起点\r\n${lines.join('\n')}\n第二章 终点\n最后一段';
+    final bodies = <String>[];
+    final index = await indexTextChapters(
+      Stream.fromIterable([input.substring(0, 1777), input.substring(1777)]),
+      'test.txt',
+      save: (_, body) => bodies.add(body),
+    );
+    expect(bodies, [lines.join('\n\n'), '最后一段']);
+    expect(index.chapters.map((c) => c.id), [1, 2]);
+    expect(index.ranges.first, [input.indexOf(lines.first), input.indexOf('\n第二章')]);
+    expect(index.ranges.last, [input.indexOf('最后一段'), input.length]);
+  });
+
+  test('linked EPUB staging preserves the exact parsed chapter', () async {
+    final root = await Directory.systemTemp.createTemp('epub-staging-');
+    final store = LocalBookStore(root);
+    try {
+      final files = _sampleFiles();
+      files['OEBPS/ch1.xhtml'] = '<html><body><p>${'书页' * 1400}</p></body></html>';
+      final bytes = _zip(files);
+      final expected = parseLocalBook(LocalBookInput('book.epub', bytes));
+      final file = await File('${root.path}/input.epub').writeAsBytes(bytes);
+      final book = await store.importDerivedDocument(
+        'book.epub',
+        file.path,
+        originalName: 'book.epub',
+        original: LocalDocumentSource(
+          reference: 'test',
+          size: bytes.length,
+          modified: 1,
+          digest: expected.digest,
+        ),
+      );
+      final body = File('${root.path}/${book.id}/c1.txt');
+      expect(await File('${body.path}.gz').exists(), isTrue);
+      expect(await readLocalText(body), expected.bodies.single);
+      expect(await file.readAsBytes(), bytes);
+    } finally {
+      store.dispose();
+      await root.delete(recursive: true);
+    }
+  });
 
   test('decoded TXT preserves original identity and checks only duplicates', () async {
     final root = await Directory.systemTemp.createTemp('decoded-book-');
