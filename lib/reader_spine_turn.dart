@@ -272,7 +272,13 @@ class ReaderPaperPainter extends SnapshotPainter {
       // its destination before the outgoing leaf. No overlapping ink planes.
       canvas.save();
       if (geometry.back.indices.isNotEmpty) {
-        canvas.clipPath(geometry.back.outline, clipOp: ClipOp.difference);
+        canvas.clipPath(
+          Path.combine(
+            PathOperation.difference,
+            geometry.front.outline,
+            geometry.back.outline,
+          ),
+        );
       }
       _paintFace(
         canvas,
