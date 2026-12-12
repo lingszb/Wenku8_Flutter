@@ -38,4 +38,4 @@ Android 标准档的普通点击、翻页和刻度继续使用 `CLOCK_TICK`；�
 
 
 
-维护入口：`lib/app_haptics.dart`、`lib/app_ui.dart`、`lib/glass_controls.dart`、`AppHapticsPlugin.kt` 和 `ios/Runner/AppDelegate.swift`。回归覆盖有效动作、微调、连续刻度、弹层关闭、滚动边界、无障碍、取消和后台静默；物理手感由真机体验确认。
+维护入口：`lib/app_haptics.dart`、`lib/app_ui.dart`、`lib/glass_controls.dart`、`AppHapticsPlugin.kt`。回归覆盖有效动作、微调、连续刻度、弹层关闭、滚动边界、无障碍、取消和后台静默；物理手感由真机体验确认。
