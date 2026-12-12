@@ -52,6 +52,9 @@ void main() {
         }
       }
       expect(previous, isNotEmpty);
+      if (const bool.fromEnvironment('CHECK_SHELF_REUSE', defaultValue: true)) {
+        expect(peak, lessThanOrEqualTo(8));
+      }
       expect(scene.debugFocus, closeTo(start.toDouble(), .001));
       samples.sort();
       debugPrint('SHELF_TRACE count=$count loop=$loop steps=${samples.length} changed=$rebuilt peak=$peak '
