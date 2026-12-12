@@ -17,6 +17,7 @@ import 'book_source_badge.dart';
 import 'performance_preferences.dart';
 import 'library_reflow.dart';
 import 'local_book_media.dart';
+import 'reader_handoff_navigation.dart';
 import 'archive_spine_title.dart';
 import 'library_state.dart';
 import 'ui_notifiers.dart';
@@ -65,6 +66,8 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   late final ValueNotifier<int> _active;
   late final ValueNotifier<int> _window;
   static const _windowStride = 8;
+  // Floor division keeps negative lanes in the same half-open window.
+  int _windowFor(int lane) => (lane / _windowStride).floor();
   int? _targetIndex;
   int _command = 0;
   bool _reduced = false;
@@ -97,7 +100,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     );
     _entrance.addListener(_pose.inkChanged);
     _active = ValueNotifier(initialIndex);
-    _window = ValueNotifier(initialIndex ~/ _windowStride);
+    _window = ValueNotifier(_windowFor(initialIndex));
   }
 
   @override
@@ -138,7 +141,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       _pose.move(_pose.logicalFocus);
     }
     _active.value = _pose.logicalFocus.round();
-    _window.value = _active.value ~/ _windowStride;
+    _window.value = _windowFor(_active.value);
     if (widget.reduceMotion) _finishEntrance();
   }
 
@@ -148,7 +151,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     final lane = _pose.logicalFocus.round();
     if (_active.value != lane) {
       _active.value = lane;
-      _window.value = lane ~/ _windowStride;
+      _window.value = _windowFor(lane);
     }
     if (!_hapticGesture || widget.books.length < 2) return;
     // 0.4.6's click belonged to the approaching book centre, not to the
@@ -173,7 +176,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
         _scroll?.position.isScrollingNotifier.value == false) {
       _open(index);
     } else {
-      unawaited(_centre(_pose.logicalLane(index)));
+      unawaited(_centre(index));
     }
   }
 
@@ -277,6 +280,9 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
           )..addListener(_scrolled);
           final rowHeight = ArchiveShelfGeometry.rowHeight(cover, height);
           final dark = Theme.of(context).brightness == Brightness.dark;
+          // Scoped to this layout: a new book list, theme or size starts fresh.
+          // A scroll crossing reuses identical widgets for overlapping lanes.
+          final volumes = <int, Widget>{};
           final shelf = SizedBox(
             width: width,
             child: Column(
@@ -314,19 +320,16 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                           ValueListenableBuilder<int>(
                             valueListenable: _window,
                             builder: (context, window, _) {
-                              // Finite shelves can contain the whole library.
-                              // Keep complete scroll bounds but only mount the
-                              // neighboring lanes, with one stride of overscan.
+                              // Keep physical slots stable across a wrap. Only
+                              // the book lookup uses modulo, so even a large
+                              // repeating collection mounts one window.
                               final anchor = window * _windowStride;
-                              final first = _pose.repeatFill
-                                  ? 0
-                                  : math.max(0, anchor - _pose.edgeSlots);
-                              final end = _pose.repeatFill
-                                  ? _pose.poolCount
-                                  : math.min(
-                                      _pose.count,
-                                      anchor + _windowStride + _pose.edgeSlots,
-                                    );
+                              final low = anchor - _pose.edgeSlots;
+                              final high = anchor + _windowStride + _pose.edgeSlots;
+                              final loop = _pose.repeatFill && _pose.count > 1;
+                              final first = loop ? low : math.max(0, low);
+                              final end = loop ? high : math.min(_pose.count, high);
+                              volumes.removeWhere((i, _) => i < first || i >= end);
                               return _ShelfRow(
                                 offset: offset,
                                 pose: _pose,
@@ -337,14 +340,14 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                                 dark: dark,
                                 children: [
                                   for (var i = first; i < end; i++)
-                                    _volume(
+                                    volumes.putIfAbsent(i, () => _volume(
                                       context,
                                       widget.books[_pose.bookIndex(i)],
                                       i,
                                       spine,
                                       cover,
                                       height,
-                                    ),
+                                    )),
                                 ],
                               );
                             },
@@ -749,6 +752,13 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   ) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final number = _pose.bookIndex(index) + 1;
+    final binding = book.colors.firstOrNull ??
+        const [
+          Color(0xFF55736C),
+          Color(0xFF905A44),
+          Color(0xFF536687),
+          Color(0xFF987C49),
+        ][book.id % 4];
     void tap() => _tap(index);
     Widget ink(Widget child, {bool spine = false}) => ArchiveShelfInk(
       animation: _entrance,
@@ -763,7 +773,10 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                 ArchiveDesign.milk,
       ink: Theme.of(context).colorScheme.onSurface,
       spine: spine,
-      child: child,
+      child: CustomPaint(
+        foregroundPainter: _BindingFinish(spine, dark, binding),
+        child: child,
+      ),
     );
     return _BookVolume(
       key: ValueKey('archive-slot-$index'),
@@ -847,7 +860,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                     ),
                     const SizedBox(height: 7),
                     Expanded(
-                      child: _LazyArchiveCover(
+                      child: _ShelfCover(
                         book: book,
                         pose: _pose,
                         index: index,
@@ -1051,9 +1064,10 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
   );
 }
 
-/// Keep only the crest and its two neighbours mounted as actual image widgets.
-class _LazyArchiveCover extends StatefulWidget {
-  const _LazyArchiveCover({
+/// Keep the bounded shelf window populated until a reader takes over.
+/// Only the selected face participates in cover flights.
+class _ShelfCover extends StatefulWidget {
+  const _ShelfCover({
     required this.book,
     required this.pose,
     required this.index,
@@ -1069,128 +1083,111 @@ class _LazyArchiveCover extends StatefulWidget {
   final Object heroTag;
   final bool reduced;
   @override
-  State<_LazyArchiveCover> createState() => _LazyArchiveCoverState();
+  State<_ShelfCover> createState() => _ShelfCoverState();
 }
 
-class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
-  bool get _near => (widget.pose.focus.round() - widget.index).abs() <= 1;
-  bool get _warm => (widget.pose.focus.round() - widget.index).abs() <= 2;
+class _ShelfCoverState extends State<_ShelfCover> {
   bool get _focused => widget.pose.focus.round() == widget.index;
-  late bool _lastNear, _lastFocused, _lastWarm;
-  Object? _warming;
+  late bool _selected;
+  ReaderHandoffNavigation? _navigation;
+  bool _reading = false;
+  int _decodeWidth = 0;
+  // Focus changes should only toggle HeroMode. Keep the cover's image stream.
+  NovelCover? _face;
+
   @override
   void initState() {
     super.initState();
-    _lastNear = _near;
-    _lastFocused = _focused;
-    _lastWarm = _warm;
+    _selected = _focused;
     widget.pose.addListener(_changed);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _prewarm();
+    final next = ReaderHandoffScope.maybeOf(context);
+    if (_navigation != next) {
+      _navigation?.removeListener(_readerChanged);
+      _navigation = next;
+      next?.addListener(_readerChanged);
+      _reading = next?.hasReader ?? false;
+    }
   }
 
-  void _prewarm() {
-    final book = widget.book;
-    if (!_warm ||
-        book.coverUrl == null ||
-        !book.coverUrl!.startsWith('wenku-local:') ||
-        !TickerMode.valuesOf(context).enabled) {
-      return;
-    }
-    final width = novelCoverDecodeWidth(
-      widget.width,
-      MediaQuery.devicePixelRatioOf(context),
-    );
-    final key = (book.id, book.coverUrl, width);
-    if (_warming == key) return;
-    _warming = key;
-    unawaited(() async {
-      try {
-        final bytes = await LocalBookMedia.loadCover(book.coverUrl!);
-        if (!mounted || !_warm || _warming != key) return;
-        // Decode one detent before the face is mounted, at exactly the same
-        // resolution/key as NovelCover. No extra image widgets or tickers.
-        await precacheImage(
-          ResizeImage.resizeIfNeeded(width, null, MemoryImage(bytes)),
-          context,
-          onError: (_, _) {},
-        );
-      } catch (_) {
-        // Visible covers retain their normal error/retry path.
-      }
-    }());
-  }
-
-  @override
-  void didUpdateWidget(_LazyArchiveCover oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.pose != widget.pose) {
-      oldWidget.pose.removeListener(_changed);
-      widget.pose.addListener(_changed);
-    }
-    _lastNear = _near;
-    _lastFocused = _focused;
-    _lastWarm = _warm;
-    _prewarm();
-  }
-
-  void _changed() {
-    if (_warm != _lastWarm) {
-      _lastWarm = _warm;
-      if (_warm) {
-        _prewarm();
-      } else {
-        _warming = null;
-      }
-    }
-    if (_near == _lastNear && _focused == _lastFocused) return;
+  void _readerChanged() {
+    final reading = _navigation?.hasReader ?? false;
+    if (!mounted || reading == _reading) return;
     setState(() {
-      _lastNear = _near;
-      _lastFocused = _focused;
+      _reading = reading;
+      _selected = _focused;
+    });
+    if (reading) _face = null;
+    if (!reading || _decodeWidth <= 0) return;
+    final bytes = LocalBookMedia.peek(widget.book.coverUrl);
+    if (bytes == null) return;
+    final thumbnail = ResizeImage.resizeIfNeeded(
+      _decodeWidth,
+      null,
+      MemoryImage(bytes),
+    );
+    // After the Image listener detaches, release only the shelf-sized key.
+    // Preserve live detail art, original bytes and reader illustrations.
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final key = await thumbnail.obtainKey(ImageConfiguration.empty);
+      if (mounted && _reading) {
+        PaintingBinding.instance.imageCache.evict(key, includeLive: false);
+      }
     });
   }
 
   @override
+  void didUpdateWidget(_ShelfCover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _face = null;
+    if (oldWidget.pose != widget.pose) {
+      oldWidget.pose.removeListener(_changed);
+      widget.pose.addListener(_changed);
+    }
+    _selected = _focused;
+  }
+
+  void _changed() {
+    if (!_reading && _selected != _focused) {
+      setState(() => _selected = _focused);
+    }
+  }
+
+  @override
   void dispose() {
+    _navigation?.removeListener(_readerChanged);
     widget.pose.removeListener(_changed);
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => !_near
-      ? const SizedBox.expand()
-      : Align(
-          alignment: Alignment.topCenter,
-          child: SizedBox(
+  Widget build(BuildContext context) {
+    if (_reading) return const SizedBox.expand();
+    _decodeWidth = novelCoverDecodeWidth(
+      widget.width,
+      MediaQuery.devicePixelRatioOf(context),
+    );
+    return Align(
+      alignment: Alignment.topCenter,
+      child: SizedBox(
+        width: widget.width,
+        height: widget.height,
+        child: HeroMode(
+          enabled: _focused && !widget.reduced,
+          child: _face ??= NovelCover(
+            widget.book,
             width: widget.width,
             height: widget.height,
-            child: MediaQuery(
-              data: MediaQuery.of(context).copyWith(
-                disableAnimations:
-                    widget.reduced || MediaQuery.disableAnimationsOf(context),
-              ),
-              child: TickerMode(
-                enabled: _near,
-                // Keep the face mounted as focus crosses a detent. Swapping
-                // Hero for a plain cover would restart a partly loaded fade.
-                child: HeroMode(
-                  enabled: _focused,
-                  child: NovelCover(
-                    widget.book,
-                    width: widget.width,
-                    height: widget.height,
-                    heroTag: widget.heroTag,
-                    fadeIn: true,
-                  ),
-                ),
-              ),
-            ),
+            heroTag: widget.reduced ? null : widget.heroTag,
           ),
-        );
+        ),
+      ),
+    );
+  }
 }
 
 class _ArchiveSnapPhysics extends ScrollPhysics {
@@ -1307,21 +1304,11 @@ class _WavePose extends ChangeNotifier {
           SchedulerBinding.instance.currentSystemFrameTimeStamp,
           1 - inkProgress(index),
         );
-  double get focus => count < 2
-      ? 0
-      : repeatFill
-      ? edgeSlots + logicalFocus % count
-      : logicalFocus;
-  int get poolCount => count < 2 || !repeatFill ? count : count + edgeSlots * 2;
+  double get focus => count < 2 ? 0 : logicalFocus;
   int bookIndex(int slot) => count < 2
       ? 0
       : repeatFill
-      ? (slot - edgeSlots) % count
-      : slot.clamp(0, count - 1);
-  int logicalLane(int slot) => count < 2
-      ? 0
-      : repeatFill
-      ? (logicalFocus / count).floor() * count + slot - edgeSlots
+      ? slot % count
       : slot.clamp(0, count - 1);
   static const depthX = ArchiveShelfGeometry.depthX;
   static const depthY = ArchiveShelfGeometry.depthY;
@@ -1623,10 +1610,15 @@ class ArchiveShelfSceneRender extends RenderBox
       debugFloorShaderBuildCount++;
     }
     for (final i in visible) {
-      final origin =
-          offset +
-          _offset(i) +
-          Offset(0, _WavePose.baseY(_cover, _height) + _height);
+      // Let the contact shadow follow extraction along the shelf plane,
+      // leaving the airborne component to separate the book from its shadow.
+      final volume = _boxes[i] as ArchiveBoxDepthRender;
+      final pull = -volume._origin.dx;
+      final origin = offset + _offset(i) + Offset(
+        -pull,
+        _WavePose.baseY(_cover, _height) + _height -
+            pull * _WavePose.depthY / _WavePose.depthX,
+      );
       canvas.save();
       canvas.translate(origin.dx, origin.dy);
       canvas.drawPath(_floorPath!, _floorPaint!);
@@ -1680,6 +1672,57 @@ class ArchiveShelfSceneRender extends RenderBox
     _clipLayer.layer = null;
     super.dispose();
   }
+}
+
+/// Painted inside each retained face, so scrolling only translates the finish.
+/// The central strip stays clear for vertical titles and small shelf numbers.
+class _BindingFinish extends CustomPainter {
+  const _BindingFinish(this.spine, this.dark, this.tint);
+  final bool spine, dark;
+  final Color tint;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final bounds = Offset.zero & size;
+    final light = Colors.white.withValues(alpha: dark ? .14 : .46);
+    final shade = Colors.black.withValues(alpha: dark ? .38 : .20);
+    final paint = Paint();
+    if (!spine) {
+      // Board hinge, pressed groove and the thin return on the fore edge.
+      final joint = Rect.fromLTWH(0, 0, size.width * .085, size.height);
+      paint.shader = LinearGradient(
+        colors: [shade, light, shade, const Color(0x00000000)],
+        stops: const [0, .28, .46, 1],
+      ).createShader(joint);
+      canvas.drawRect(joint, paint);
+      canvas.drawRect(
+        Rect.fromLTWH(size.width - 1.2, 0, 1.2, size.height),
+        Paint()..color = shade,
+      );
+      return;
+    }
+    final wash = tint.withValues(alpha: dark ? .15 : .11);
+    paint.shader = LinearGradient(
+      colors: [shade, wash, light, wash, wash, shade, light, shade],
+      stops: const [0, .09, .20, .36, .67, .89, .94, 1],
+    ).createShader(bounds);
+    canvas.drawRect(bounds, paint);
+    // Turned cloth at head and tail, with a foil rule below the number.
+    final band = Paint()..color = tint.withValues(alpha: dark ? .72 : .64);
+    final rim = Paint()..color = light;
+    for (final y in [2.0, size.height - 4]) {
+      canvas.drawRect(Rect.fromLTWH(1, y, size.width - 2, 2), band);
+      canvas.drawRect(Rect.fromLTWH(1, y, size.width - 2, .55), rim);
+    }
+    canvas.drawRect(Rect.fromLTWH(2, 25, size.width - 4, .7), band);
+  }
+
+  @override
+  bool shouldRepaint(_BindingFinish oldDelegate) =>
+      oldDelegate.spine != spine ||
+      oldDelegate.dark != dark ||
+      oldDelegate.tint != tint;
 }
 
 class _BookVolume extends MultiChildRenderObjectWidget {
@@ -1772,6 +1815,8 @@ class ArchiveBoxDepthRender extends RenderBox
   @visibleForTesting
   int debugTopShaderBuildCount = 0;
   Path? _capPath;
+  late Path _pageEdges, _boards;
+  late Paint _boardStroke;
   Paint? _capFill, _capStroke;
 
   /// Culling, paint and accessibility reuse one exact pose per wave revision.
@@ -1946,6 +1991,26 @@ class ArchiveBoxDepthRender extends RenderBox
         ..strokeWidth = .4
         ..color = (_dark ? ArchiveDesign.darkMilk : const Color(0xFF9A927F))
             .withValues(alpha: .24);
+      // Project page signatures along the binding, recessed between boards.
+      // Build once per size/theme, never once per animation sample.
+      _pageEdges = Path();
+      _boards = Path();
+      void line(Path path, double fraction, double inset) {
+        final start = front * fraction + depth * inset;
+        final end = front * fraction + depth * (1 - inset);
+        path
+          ..moveTo(start.dx, start.dy)
+          ..lineTo(end.dx, end.dy);
+      }
+      for (final fraction in const [.20, .36, .52, .68, .80]) {
+        line(_pageEdges, fraction, .035);
+      }
+      line(_boards, .055, .01);
+      line(_boards, .945, .01);
+      _boardStroke = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.1
+        ..color = _dark ? const Color(0x99474139) : const Color(0x88887961);
       debugTopShaderBuildCount++;
     }
     final canvas = context.canvas;
@@ -1953,6 +2018,8 @@ class ArchiveBoxDepthRender extends RenderBox
     canvas.save();
     canvas.translate(origin.dx, origin.dy);
     canvas.drawPath(_capPath!, _capFill!);
+    canvas.drawPath(_pageEdges, _capStroke!);
+    canvas.drawPath(_boards, _boardStroke);
     canvas.drawPath(_capPath!, _capStroke!);
     canvas.restore();
     _spineLayer.layer = context.pushTransform(

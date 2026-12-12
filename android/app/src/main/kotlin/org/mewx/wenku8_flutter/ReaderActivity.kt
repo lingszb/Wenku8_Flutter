@@ -1,6 +1,7 @@
 package org.mewx.wenku8_flutter
 
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import com.ryanheise.audioservice.AudioServiceActivity
@@ -11,6 +12,23 @@ class ReaderActivity : AudioServiceActivity() {
     private var refreshRate: HighRefreshRateController? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Reveal the already drawn home underneath the actual system splash.
+            // No extra Flutter route, timer or input-blocking loading page.
+            splashScreen.setOnExitAnimationListener { splash ->
+                if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    splash.remove()
+                } else {
+                    splash.animate()
+                        .translationX(splash.width * 0.06f)
+                        .translationY(splash.height * 0.06f)
+                        .alpha(0f)
+                        .setDuration(150L)
+                        .withEndAction { splash.remove() }
+                        .start()
+                }
+            }
+        }
         ReaderWindowLayout.apply(window)
         refreshRate = HighRefreshRateController(this) {
             (flutterEngine?.plugins?.get(FrameRatePlugin::class.java) as? FrameRatePlugin)?.onRequestChanged()

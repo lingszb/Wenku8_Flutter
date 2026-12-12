@@ -2,7 +2,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'book_import_limits.dart';
-import 'local_platform.dart';
+
 import 'portable_book_prepare.dart';
 
 class BookDocumentSelection {
@@ -151,12 +151,6 @@ class BookDocuments {
               'path': source,
               'output': output,
             }))!,
-        extractPdf: Platform.isIOS || LocalPlatform.harmony
-            ? (name, source, output) => channel.invokeMethod<void>(
-                'extractPdf',
-                {'name': name, 'path': source, 'output': output},
-              )
-            : null,
       );
     }();
     try {
@@ -453,7 +447,7 @@ class BookDocuments {
             r'\.(zip|html?|xhtml|md|markdown|fb2|docx|rtf|mobi|azw|azw3|prc|pdf)$',
             caseSensitive: false,
           ).hasMatch(book.name) &&
-          (_preparer != null || Platform.isIOS || LocalPlatform.harmony);
+          _preparer != null;
       BookDocumentSelection? working;
       try {
         if (portableFormat && book.reference != null) {

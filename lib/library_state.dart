@@ -644,7 +644,6 @@ class LibraryState extends ChangeNotifier {
   final SharedPreferences _prefs;
 
   // Native codecs preserve the elements, not Dart's generic list type.
-  // In particular iOS restores string arrays as List<Object?>.
   static Iterable<String> _preferenceStrings(Object? value) =>
       value is List ? value.whereType<String>() : const <String>[];
 

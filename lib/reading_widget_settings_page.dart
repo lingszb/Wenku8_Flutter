@@ -5,7 +5,7 @@ import 'app_interactions.dart';
 import 'app_ui.dart';
 import 'feature_pages.dart';
 import 'library_state.dart';
-import 'local_platform.dart';
+
 import 'reading_widget_controller.dart';
 import 'reading_widget_design.dart';
 import 'reading_widget_reference.dart';
@@ -488,11 +488,7 @@ class _ReadingWidgetSettingsPageState extends State<ReadingWidgetCardEditor> {
                 ),
               const SizedBox(height: 18),
               AppText(
-                LocalPlatform.ios
-                    ? '长按主屏幕空白处，添加“阅读留白”小组件。'
-                    : LocalPlatform.harmony
-                    ? '长按应用图标，添加阅读服务卡片。'
-                    : '长按桌面空白处，进入小组件并找到“阅读留白”。',
+'长按桌面空白处，进入小组件并找到“阅读留白”。',
                 style: _supporting,
               ),
             ],

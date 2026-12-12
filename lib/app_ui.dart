@@ -608,7 +608,7 @@ class NovelScrollBehavior extends MaterialScrollBehavior {
       : const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics());
 }
 
-/// Keep the accepted edge bounce, but not iOS's extra motion restart dead zone
+/// Keep the accepted edge bounce, but not the extra motion restart dead zone
 /// and carried fling acceleration on Android. Gesture-arena touch slop stays
 /// unchanged; accepted drag deltas, including tiny restarts, pass through.
 class NovelAndroidScrollPhysics extends ScrollPhysics {

@@ -11,6 +11,9 @@ import 'package:wenku8_flutter/catalog.dart';
 import 'package:wenku8_flutter/epub_image_styles.dart';
 import 'package:wenku8_flutter/library_state.dart';
 import 'package:wenku8_flutter/local_books.dart';
+import 'package:wenku8_flutter/local_text_import.dart';
+import 'package:wenku8_flutter/local_text_storage.dart';
+import 'package:wenku8_flutter/local_document_reference.dart';
 import 'package:wenku8_flutter/offline_cache.dart';
 import 'package:wenku8_flutter/offline_repository.dart';
 import 'package:wenku8_flutter/pages.dart';
@@ -90,7 +93,33 @@ after   pre
 ImportedBook _sample() =>
     parseLocalBook(LocalBookInput('sample.epub', _zip(_sampleFiles())));
 
+class _CountingStore extends LocalBookStore {
+  _CountingStore(Directory root) : super(root);
+  final checked = <int>[];
+  int? incomplete;
+  @override
+  bool isIncompleteBook(int id) {
+    checked.add(id);
+    return id == incomplete;
+  }
+}
+
 void main() {
+  test('streaming TXT keeps BOM, CRLF and split surrogate offsets', () async {
+    final text = '\uFEFF书\r\n${'字' * 3999}🌙尾';
+    final lines = await localTextLines(
+      Stream.fromIterable([text.substring(0, 3), text.substring(3)]),
+    ).toList();
+    expect(lines.map((line) => (line.start, line.end)), [
+      (1, 2),
+      (3, 3),
+      (4, 4003),
+      (4003, 4006),
+    ]);
+    expect(lines.last.text, '🌙尾');
+    expect(lines.last.heading, isFalse);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
@@ -289,6 +318,76 @@ void main() {
       expect(offset, text.length);
     },
   );
+
+  test('TXT chapter boundaries survive multiple line batches and chunks', () async {
+    final lines = List.generate(385, (i) => '第 $i 行 🌙');
+    final input = '第一章 起点\r\n${lines.join('\n')}\n第二章 终点\n最后一段';
+    final bodies = <String>[];
+    final index = await indexTextChapters(
+      Stream.fromIterable([input.substring(0, 1777), input.substring(1777)]),
+      'test.txt',
+      save: (_, body) => bodies.add(body),
+    );
+    expect(bodies, [lines.join('\n\n'), '最后一段']);
+    expect(index.chapters.map((c) => c.id), [1, 2]);
+    expect(index.ranges.first, [input.indexOf(lines.first), input.indexOf('\n第二章')]);
+    expect(index.ranges.last, [input.indexOf('最后一段'), input.length]);
+  });
+
+  test('linked EPUB staging preserves the exact parsed chapter', () async {
+    final root = await Directory.systemTemp.createTemp('epub-staging-');
+    final store = LocalBookStore(root);
+    try {
+      final files = _sampleFiles();
+      files['OEBPS/ch1.xhtml'] = '<html><body><p>${'书页' * 1400}</p></body></html>';
+      final bytes = _zip(files);
+      final expected = parseLocalBook(LocalBookInput('book.epub', bytes));
+      final file = await File('${root.path}/input.epub').writeAsBytes(bytes);
+      final book = await store.importDerivedDocument(
+        'book.epub',
+        file.path,
+        originalName: 'book.epub',
+        original: LocalDocumentSource(
+          reference: 'test',
+          size: bytes.length,
+          modified: 1,
+          digest: expected.digest,
+        ),
+      );
+      final body = File('${root.path}/${book.id}/c1.txt');
+      expect(await File('${body.path}.gz').exists(), isTrue);
+      expect(await readLocalText(body), expected.bodies.single);
+      expect(await file.readAsBytes(), bytes);
+    } finally {
+      store.dispose();
+      await root.delete(recursive: true);
+    }
+  });
+
+  test('decoded TXT preserves original identity and checks only duplicates', () async {
+    final root = await Directory.systemTemp.createTemp('decoded-book-');
+    final store = _CountingStore(root);
+    try {
+      final raw = Uint8List.fromList([0xd6, 0xd0, 0xce, 0xc4]);
+      final source = await File('${root.path}/source.txt').writeAsBytes(raw);
+      const text = '第一章 出发\n中文正文';
+      final input = LocalBookInput('source.txt', raw, text: text);
+      final imported = await store.importFile(input.name, source.path, text: text);
+      expect(imported.id, parseLocalBook(input).novel.id);
+      expect(await store.chapterContent(imported.id, imported.chapters.first),
+          contains('中文正文'));
+      expect(await source.readAsBytes(), raw);
+      store.checked.clear();
+      await store.import(LocalBookInput('new.txt', utf8.encode('另一本正文')));
+      expect(store.checked, isEmpty);
+      store.incomplete = imported.id;
+      await expectLater(store.import(input), throwsFormatException);
+      expect(store.checked, [imported.id]);
+    } finally {
+      store.dispose();
+      await root.delete(recursive: true);
+    }
+  });
 
   test('backfills new metadata for an already imported book', () async {
     final root = await Directory.systemTemp.createTemp('epub-metadata-');

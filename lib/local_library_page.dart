@@ -457,13 +457,17 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
 
   Future<void> _load() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      if (!mounted) return;
+      // LibraryState already owns the restored preferences. Publish the
+      // book list on the first build, before sync services do any work.
       final organization = widget.state.organization;
       if (_organization != organization) {
         _organization?.removeListener(_invalidateBooks);
         organization.addListener(_invalidateBooks);
       }
+      _organization = organization;
+      _viewChanges = Listenable.merge([_bookChanges, organization]);
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
       final sync = BookSync(
         books: widget.books,
         state: widget.state,
@@ -472,12 +476,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
         organization: organization,
         cloudSources: _cloudSources,
       );
-      setState(() {
-        _invalidateBooks();
-        _organization = organization;
-        _viewChanges = Listenable.merge([_bookChanges, organization]);
-        _sync = sync;
-      });
+      setState(() => _sync = sync);
       _controller.changed();
       await Future.wait([sync.load(), _cloudSources.load()]);
     } catch (_) {
@@ -1199,7 +1198,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                                     ? ReadingEntry.shelf
                                     : ReadingEntry.local,
                                 reduceMotion: widget.state.reduceMotion,
-                                animateEntrance: true,
+                                animateEntrance: false,
                                 onOpen: _open,
                               ),
                             ),

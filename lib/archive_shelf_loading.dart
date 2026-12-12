@@ -50,13 +50,20 @@ class ArchiveShelfInkRender extends RenderProxyBox {
     curve: Curves.easeOutCubic,
   ).transform(config.animation.value.clamp(0.0, 1.0));
 
-  void _tick() => markNeedsPaint();
+  double? _last;
+  void _tick() {
+    final value = config.animation.value.clamp(config.start, config.end);
+    if (value == _last) return;
+    _last = value;
+    markNeedsPaint();
+  }
 
   void update(ArchiveShelfInk next) {
     if (attached && config.animation != next.animation) {
       config.animation.removeListener(_tick);
       next.animation.addListener(_tick);
     }
+    _last = null;
     config = next;
     markNeedsPaint();
   }
@@ -79,6 +86,7 @@ class ArchiveShelfInkRender extends RenderProxyBox {
   @override
   void paint(PaintingContext context, Offset offset) {
     final t = progress;
+    if (t <= 0 || t >= 1) _alpha.layer = null;
     if (t < 1) {
       final canvas = context.canvas;
       canvas.save();

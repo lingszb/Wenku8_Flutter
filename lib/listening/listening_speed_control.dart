@@ -1,12 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
-import '../local_platform.dart';
+
+
 import '../reader_tools.dart' show ReaderValueSlider;
 import 'models.dart';
 
-/// Older Harmony AVPlayer versions expose discrete decoder rates. The current
-/// system and other hosts keep the existing continuous control.
 class ListeningSpeedControl extends StatefulWidget {
   const ListeningSpeedControl({
     super.key,
@@ -28,19 +26,9 @@ class _ListeningSpeedControlState extends State<ListeningSpeedControl> {
   @override
   void initState() {
     super.initState();
-    if (widget.ratesLoader != null || LocalPlatform.harmony) {
-      _rates = _load();
+    if (widget.ratesLoader != null) {
+      _rates = widget.ratesLoader!();
     }
-  }
-
-  Future<List<double>?> _load() async {
-    if (widget.ratesLoader != null) return widget.ratesLoader!();
-    final rates = await const MethodChannel(
-      'org.mewx.wenku8/harmony_audio',
-    ).invokeListMethod<num>('playbackRates');
-    return rates == null || rates.isEmpty
-        ? null
-        : rates.map((rate) => rate.toDouble()).toList(growable: false);
   }
 
   Widget _slider([List<double>? rates]) {
@@ -93,7 +81,7 @@ class _ListeningSpeedControlState extends State<ListeningSpeedControl> {
           builder: (context, snapshot) {
             if (snapshot.hasError) {
               return TextButton(
-                onPressed: () => setState(() => _rates = _load()),
+                onPressed: () => setState(() => _rates = widget.ratesLoader?.call()),
                 child: const Text('语速能力读取失败，点击重试'),
               );
             }

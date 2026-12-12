@@ -1265,7 +1265,7 @@ class ListeningController {
 
   /// Move by real audio time, measuring only the adjacent clips needed to
   /// reach the target. The shared output stays suspended while probing, so
-  /// intermediate clips never play and Harmony needs no second player.
+  /// intermediate clips never play.
   Future<void> seekBy(Duration offset) async {
     if (!canSeek || offset == Duration.zero) return;
     final state = snapshot.value, before = progress.value;

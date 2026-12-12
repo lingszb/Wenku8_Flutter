@@ -8,7 +8,7 @@ import 'package:just_audio/just_audio.dart';
 
 import '../local_platform.dart';
 import 'controller.dart';
-import 'harmony_audio_output.dart';
+
 import 'models.dart';
 
 /// Both online MP3 and system-generated WAV use the same hardware audio player.
@@ -144,16 +144,6 @@ Future<ListeningAudioOutput> createListeningOutput(
   ListeningController controller,
 ) async {
   await prepareListeningService(controller);
-  if (LocalPlatform.harmony) {
-    final output = HarmonyListeningOutput();
-    try {
-      await output.initialize();
-      return output;
-    } catch (_) {
-      await output.dispose();
-      rethrow;
-    }
-  }
   final output = NativeListeningOutput(controller);
   try {
     await output.initialize();
@@ -174,17 +164,6 @@ Future<void> prepareListeningService(ListeningController controller) async {
 const listeningAndroidNotificationIcon = 'drawable/ic_listening_notification';
 
 Future<void> _registerService(ListeningController controller) async {
-  if (LocalPlatform.harmony) {
-    final service = HarmonyListeningService(controller);
-    try {
-      await service.initialize();
-      return;
-    } catch (_) {
-      service.close();
-      _serviceReady = null;
-      rethrow;
-    }
-  }
   final handler = ListeningAudioHandler(controller);
   try {
     await AudioService.init(
