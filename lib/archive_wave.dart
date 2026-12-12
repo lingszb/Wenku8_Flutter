@@ -65,7 +65,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   late final _WavePose _pose;
   late final ValueNotifier<int> _active;
   late final ValueNotifier<int> _window;
-  static const _windowStride = 8;
+  static const _windowStride = 4;
   // Floor division keeps negative lanes in the same half-open window.
   int _windowFor(int lane) => (lane / _windowStride).floor();
   int? _targetIndex;
@@ -280,6 +280,9 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
           )..addListener(_scrolled);
           final rowHeight = ArchiveShelfGeometry.rowHeight(cover, height);
           final dark = Theme.of(context).brightness == Brightness.dark;
+          // Scoped to this layout: a new book list, theme or size starts fresh.
+          // A scroll crossing reuses identical widgets for overlapping lanes.
+          final volumes = <int, Widget>{};
           final shelf = SizedBox(
             width: width,
             child: Column(
@@ -326,6 +329,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                               final loop = _pose.repeatFill && _pose.count > 1;
                               final first = loop ? low : math.max(0, low);
                               final end = loop ? high : math.min(_pose.count, high);
+                              volumes.removeWhere((i, _) => i < first || i >= end);
                               return _ShelfRow(
                                 offset: offset,
                                 pose: _pose,
@@ -336,14 +340,14 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                                 dark: dark,
                                 children: [
                                   for (var i = first; i < end; i++)
-                                    _volume(
+                                    volumes.putIfAbsent(i, () => _volume(
                                       context,
                                       widget.books[_pose.bookIndex(i)],
                                       i,
                                       spine,
                                       cover,
                                       height,
-                                    ),
+                                    )),
                                 ],
                               );
                             },

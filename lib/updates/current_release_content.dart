@@ -13,15 +13,11 @@ const releaseRightsNotice =
     '小说、封面和插图归各自权利人所有。请仅使用有权访问的内容，遵守来源网站规则，不得绕过访问限制、破解 DRM，或未经许可传播、出售内容。';
 const releaseReadingNotice = '**书籍目录、正文、封面和插图从本地导入文件或已有历史缓存读取。**';
 const releaseMaintenanceNotice = '项目以稳定维护为主，后续非必要不再发版。';
-const _startup = '启动时直接进入设置的首页或继续阅读，移除独立的书库等待页。';
-const _import = '优化 TXT 分章、EPUB 章节写入和批量导入，减少重复读写。';
-const _reader = '优先加载当前页插图，合并相邻图片读取，改善纸页翻动中断和回弹时的闪烁。';
-const _shelf = '立体书架新增书脊和页边细节，滑动时保留附近封面，进入阅读后释放书架缩略图。';
-const _batch = '批量整理新增书名正则匹配，可手动确认番外、外传与正篇的合并建议。';
+const _startup = '等待窗口尺寸就绪后显示首页，Android 12 及以上增加系统启动画面的短暂斜向淡出。';
+const _shelf = '快速滑动立体书架时复用相邻窗口中的书籍，减少集中重建。';
+const _batch = '批量移动和单本配置共用分类面板，新建自定义分类入口移至列表上方。';
 const _changes = [
   _startup,
-  _import,
-  _reader,
   _shelf,
   _batch,
 ];
@@ -44,8 +40,6 @@ $releaseReadingNotice
 ### 本次更新
 
 - $_startup
-- $_import
-- $_reader
 - $_shelf
 - $_batch
 

@@ -182,6 +182,34 @@ void main() {
     expect(suggestSupplementGroups(store, ids([1, 7])), isEmpty);
   });
 
+  testWidgets('batch classification uses the shared create and select flow', (tester) async {
+    final ids = {BatchBooks.first.id, BatchBooks.second.id};
+    await tester.pumpWidget(MaterialApp(
+      home: LocalBookBatchPage(books: books, library: library, selected: ids),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('批量分类'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('移动分类'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('category-create')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('category-name')), '番外');
+    await tester.tap(find.byKey(const ValueKey('category-save')));
+    await tester.pumpAndSettle();
+    final org = library.organization;
+    final group = org.groups.keys.single;
+    expect(org.groupOf(BatchBooks.first.id), isNot(group));
+    final row = find.byKey(ValueKey('category-select-$group'));
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    for (final id in ids) {
+      expect(org.groupOf(id), group);
+    }
+    expect(org.groupOf(BatchBooks.third.id), isNot(group));
+  });
+
   testWidgets('regex review is opt-in and leaves originals untouched', (tester) async {
     final store = SupplementBooks();
     addTearDown(store.dispose);

@@ -589,6 +589,21 @@ void main() {
     );
   }
 
+  testWidgets('disabled resume mounts home on the first drawable frame', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    SharedPreferences.setMockInitialValues({'openRecentOnLaunch': false});
+    state = await LibraryState.load();
+    await state.savePosition(
+      novel: book, chapter: 0, offset: .4, maximum: 1, width: 390,
+    );
+    repository = _DelayedRepository();
+    await tester.pumpWidget(NovelApp(state: state, repository: repository));
+    expect(find.byType(HomeShell), findsOneWidget);
+    expect(find.byType(ReaderOpeningCover), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'launch first frame is the cover, reader handoff never mounts home',
     (tester) async {

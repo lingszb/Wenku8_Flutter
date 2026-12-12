@@ -50,10 +50,24 @@ Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
   registerAppLicenses();
   TouchSamplingPolicy(binding);
-  // Do not hold the first frame while Android is applying window insets.
+  // Keep the native launch surface until a drawable Flutter view is ready.
   unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
   try {
-    runApp(await _loadApplication());
+    final app = await _loadApplication();
+    final view = binding.platformDispatcher.implicitView;
+    if (view != null && view.physicalSize.isEmpty) {
+      binding.deferFirstFrame();
+      void waitForSize(Duration _) {
+        if (view.physicalSize.isEmpty) {
+          // Metrics changes schedule the next frame. Do not spin while hidden.
+          binding.addPostFrameCallback(waitForSize);
+        } else {
+          binding.allowFirstFrame();
+        }
+      }
+      binding.addPostFrameCallback(waitForSize);
+    }
+    runApp(app);
   } catch (error, stack) {
     // Keep initialization failures visible without exposing local paths.
     debugPrint('Startup failed (${error.runtimeType})\n$stack');

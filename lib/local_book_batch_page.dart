@@ -13,7 +13,7 @@ import 'local_books.dart';
 import 'local_book_removal.dart';
 import 'local_import_batch.dart';
 import 'local_import_review.dart';
-import 'local_library_preferences.dart';
+import 'book_categories.dart';
 import 'local_maintenance_page.dart';
 import 'local_series_editor.dart';
 
@@ -135,81 +135,18 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
 
   Future<void> _category() async {
     final organization = widget.library.organization;
-    final value = await showJellySheet<String>(
-      context: context,
+    final ids = _targets.map((book) => book.id).toList();
+    final target = await chooseBookCategory(
+      context,
+      organization,
+      bookIds: ids,
       reduceMotion: widget.library.reduceMotion,
-      heightFactor: .65,
-      builder: (sheet) => ListView(
-        padding: const EdgeInsets.all(24),
-        children: [
-          const ArchiveSection(title: '移动分类', code: 'LOCAL / CATEGORY'),
-          for (final entry in {
-            LocalLibraryPreferences.unfiled: '未分类',
-            ...organization.groups,
-          }.entries)
-            GlassTextButton(
-              onPressed: () => Navigator.pop(sheet, entry.key),
-              child: AppText(entry.value),
-            ),
-          GlassTextButton(
-            onPressed: () => Navigator.pop(sheet, '_new'),
-            child: const AppText('新建分类'),
-          ),
-        ],
-      ),
     );
-    if (!mounted || value == null) return;
-    String target = value;
-    if (value == '_new') {
-      final name = await _askName('新建分类');
-      if (name == null || !mounted) return;
-      try {
-        target = await organization.addGroup(name);
-      } catch (error) {
-        if (mounted) {
-          showNovelFeedback(
-            context,
-            error is FormatException ? error.message : '分类创建失败，请重试',
-          );
-        }
-        return;
-      }
-    }
-    if (!mounted) return;
+    if (!mounted || target == null) return;
     await _run(() async {
-      final ids = _targets.map((book) => book.id).toList();
       await organization.assignMany(ids, target);
       _results.add('已移动 ${ids.length} 本书至${organization.nameOf(target)}');
     });
-  }
-
-  Future<String?> _askName(String title) async {
-    final controller = TextEditingController();
-    try {
-      return await showDialog<String>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(title),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            maxLength: 160,
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialog),
-              child: const Text('取消'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(dialog, controller.text),
-              child: const Text('确认'),
-            ),
-          ],
-        ),
-      );
-    } finally {
-      controller.dispose();
-    }
   }
 
   Future<void> _remove({required bool archived}) async {

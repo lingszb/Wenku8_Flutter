@@ -369,6 +369,13 @@ class _CategoryListSheetState extends State<_CategoryListSheet> {
               code: 'LIBRARY / CUSTOM',
             ),
             const SizedBox(height: 12),
+            GlassPillButton(
+              key: const ValueKey('category-create'),
+              icon: CupertinoIcons.plus,
+              label: '新建自定义分类',
+              onPressed: _busy ? null : _editCategory,
+            ),
+            const SizedBox(height: 12),
             if (!widget.assignment)
               _fixedCategory(LocalLibraryPreferences.all, '全部书籍'),
             _fixedCategory(LocalLibraryPreferences.unfiled, '未分类'),
@@ -396,15 +403,6 @@ class _CategoryListSheetState extends State<_CategoryListSheet> {
             ),
           );
         },
-        footer: Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: GlassPillButton(
-            key: const ValueKey('category-create'),
-            icon: CupertinoIcons.plus,
-            label: '新建自定义分类',
-            onPressed: _busy ? null : _editCategory,
-          ),
-        ),
       );
     },
   );

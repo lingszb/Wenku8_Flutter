@@ -1051,3 +1051,4 @@ assets/icons/randomRead.svg
 assets/icons/randomRead-active.svg
 
 test/bookshelf_migration_test.dart
+test/shelf_trace_test.dart
