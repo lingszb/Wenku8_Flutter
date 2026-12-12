@@ -91,6 +91,17 @@ after   pre
 ImportedBook _sample() =>
     parseLocalBook(LocalBookInput('sample.epub', _zip(_sampleFiles())));
 
+class _CountingStore extends LocalBookStore {
+  _CountingStore(Directory root) : super(root);
+  final checked = <int>[];
+  int? incomplete;
+  @override
+  bool isIncompleteBook(int id) {
+    checked.add(id);
+    return id == incomplete;
+  }
+}
+
 void main() {
   test('streaming TXT keeps BOM, CRLF and split surrogate offsets', () async {
     final text = '\uFEFF书\r\n${'字' * 3999}🌙尾';
@@ -305,6 +316,31 @@ void main() {
       expect(offset, text.length);
     },
   );
+
+  test('decoded TXT preserves original identity and checks only duplicates', () async {
+    final root = await Directory.systemTemp.createTemp('decoded-book-');
+    final store = _CountingStore(root);
+    try {
+      final raw = Uint8List.fromList([0xd6, 0xd0, 0xce, 0xc4]);
+      final source = await File('${root.path}/source.txt').writeAsBytes(raw);
+      const text = '第一章 出发\n中文正文';
+      final input = LocalBookInput('source.txt', raw, text: text);
+      final imported = await store.importFile(input.name, source.path, text: text);
+      expect(imported.id, parseLocalBook(input).novel.id);
+      expect(await store.chapterContent(imported.id, imported.chapters.first),
+          contains('中文正文'));
+      expect(await source.readAsBytes(), raw);
+      store.checked.clear();
+      await store.import(LocalBookInput('new.txt', utf8.encode('另一本正文')));
+      expect(store.checked, isEmpty);
+      store.incomplete = imported.id;
+      await expectLater(store.import(input), throwsFormatException);
+      expect(store.checked, [imported.id]);
+    } finally {
+      store.dispose();
+      await root.delete(recursive: true);
+    }
+  });
 
   test('backfills new metadata for an already imported book', () async {
     final root = await Directory.systemTemp.createTemp('epub-metadata-');
