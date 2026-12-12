@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
-import 'package:wenku8_flutter/main.dart' show NovelApp;
+import 'package:wenku8_flutter/main.dart' show NovelApp, StartupSurface;
 import 'package:wenku8_flutter/home_navigation.dart';
 import 'package:wenku8_flutter/glass_dock.dart';
 import 'package:wenku8_flutter/app_ui.dart';
@@ -80,6 +80,27 @@ class _TestListening extends Fake implements ListeningController {
 
 void main() {
   late LibraryState state;
+  testWidgets('startup paints before library readiness and reports failures', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    state = await LibraryState.load();
+    final load = Completer<Widget>();
+    await tester.pumpWidget(StartupSurface(load: () => load.future));
+    expect(find.text('正在打开书库…'), findsOneWidget);
+    load.completeError(const FormatException('private source path'));
+    await tester.pump();
+    expect(find.textContaining('启动未完成'), findsOneWidget);
+    expect(find.textContaining('private source path'), findsNothing);
+    await tester.pumpWidget(StartupSurface(
+      key: UniqueKey(),
+      load: () async => const SizedBox(key: ValueKey('ready')),
+    ));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('ready')), findsOneWidget);
+    expect(find.text('正在打开书库…'), findsNothing);
+  });
+
   late _DelayedRepository repository;
   final book = demoNovels.first;
 

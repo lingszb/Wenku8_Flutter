@@ -52,6 +52,60 @@ Future<void> main() async {
   TouchSamplingPolicy(binding);
   // Do not hold the first frame while Android is applying window insets.
   unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+  // Android can remove its splash as soon as this lightweight frame lands.
+  // Library and plugin initialization must not gate the first visible surface.
+  runApp(StartupSurface(load: _loadApplication));
+}
+
+class StartupSurface extends StatefulWidget {
+  const StartupSurface({super.key, required this.load});
+  final Future<Widget> Function() load;
+
+  @override
+  State<StartupSurface> createState() => _StartupSurfaceState();
+}
+
+class _StartupSurfaceState extends State<StartupSurface> {
+  late final _app = Future<Widget>.sync(widget.load);
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Widget>(
+    future: _app,
+    builder: (context, snapshot) {
+      if (snapshot.data case final app?) return app;
+      final dark = MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+      final ink = dark ? const Color(0xffeee9dd) : const Color(0xff343732);
+      return Directionality(
+        textDirection: TextDirection.ltr,
+        child: ColoredBox(
+          color: dark ? const Color(0xff202220) : const Color(0xfff6f3ec),
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('纸间', style: TextStyle(color: ink, fontSize: 28, letterSpacing: 6)),
+                  const SizedBox(height: 16),
+                  Text(
+                    snapshot.hasError
+                        ? '启动未完成，请重新打开应用。若仍失败，请检查存储空间。'
+                        : '正在打开书库…',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: ink, fontSize: 14),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+Future<Widget> _loadApplication() async {
+  final binding = WidgetsBinding.instance;
   final state = await LibraryState.load();
   if (state.appPalette.source == AppPaletteSource.system ||
       !state.appPalette.themedIcon) {
@@ -65,7 +119,7 @@ Future<void> main() async {
   }
   await state.loadFonts();
   final network = NetworkStatus();
-  await network.start();
+  unawaited(network.start().catchError((Object _) {}));
   if (state.performance.needsRuntimeEffects) await NativeEffects.prepare();
   final brightness = switch (state.theme) {
     ThemeMode.light => Brightness.light,
@@ -111,36 +165,35 @@ Future<void> main() async {
           outputFactory: createListeningOutput,
         )
       : null;
-  runApp(
-    NovelApp(
-      state: state,
-      repository: repository,
-      listening: listening,
-      network: network,
-      updates: defaultTargetPlatform == TargetPlatform.android
-          ? AppUpdates(preferences: await SharedPreferences.getInstance())
-          : LocalPlatform.ios
-          ? AppUpdates(
-              preferences: await SharedPreferences.getInstance(),
-              platform: IOSUpdatePlatform(),
-              packageUpdates: false,
-              notificationAssetExtension: '.ipa',
-            )
-          : LocalPlatform.harmony
-          ? AppUpdates(
-              preferences: await SharedPreferences.getInstance(),
-              platform: HarmonyUpdatePlatform(),
-              packageUpdates: false,
-              notificationAssetExtension: '.hap',
-            )
-          : null,
-    ),
+  final app = NovelApp(
+    state: state,
+    repository: repository,
+    listening: listening,
+    network: network,
+    updates: defaultTargetPlatform == TargetPlatform.android
+        ? AppUpdates(preferences: await SharedPreferences.getInstance())
+        : LocalPlatform.ios
+        ? AppUpdates(
+            preferences: await SharedPreferences.getInstance(),
+            platform: IOSUpdatePlatform(),
+            packageUpdates: false,
+            notificationAssetExtension: '.ipa',
+          )
+        : LocalPlatform.harmony
+        ? AppUpdates(
+            preferences: await SharedPreferences.getInstance(),
+            platform: HarmonyUpdatePlatform(),
+            packageUpdates: false,
+            notificationAssetExtension: '.hap',
+          )
+        : null,
   );
   if (listening != null) {
     // Register media commands without allocating a player or blocking the first
     // frame. A service-created engine also gets a handler, with no auto-play.
     unawaited(prepareListeningService(listening).catchError((Object _) {}));
   }
+  return app;
 }
 
 class NovelApp extends StatefulWidget {
