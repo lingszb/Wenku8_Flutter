@@ -29,12 +29,14 @@ class LocalSeriesEditor extends StatefulWidget {
     required this.library,
     this.suggested = false,
     this.initialIds,
+    this.initialTitle,
   });
   final Novel book;
   final LocalBookStore books;
   final LibraryState library;
   final bool suggested;
   final List<int>? initialIds;
+  final String? initialTitle;
   @override
   State<LocalSeriesEditor> createState() => _LocalSeriesEditorState();
 }
@@ -62,6 +64,7 @@ class _LocalSeriesEditorState extends State<LocalSeriesEditor> {
       current ?? suggested,
       related: widget.initialIds == null ? related : const [],
     );
+    if (widget.initialTitle case final title?) _title.text = title;
     if (widget.initialIds case final ids?) {
       for (final id in ids) {
         final owner = widget.books.seriesFor(id);

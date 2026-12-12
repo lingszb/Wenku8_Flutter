@@ -12,6 +12,7 @@ import 'package:wenku8_flutter/local_book_batch_page.dart';
 import 'package:wenku8_flutter/local_book_removal.dart';
 import 'package:wenku8_flutter/local_book_series.dart';
 import 'package:wenku8_flutter/local_import_batch.dart';
+import 'package:wenku8_flutter/local_import_groups.dart';
 import 'package:wenku8_flutter/local_library_page.dart';
 
 class BatchBooks extends LocalBookStore {
@@ -62,6 +63,29 @@ class BatchBooks extends LocalBookStore {
       : id == second.id
       ? const LocalSeriesHint('星空旅人', 1)
       : null;
+}
+
+class SupplementBooks extends BatchBooks {
+  @override
+  List<Novel> get books => [
+    ...super.books,
+    for (final (id, title, author) in const [
+      (4, '《星空旅人》番外 夏日', '本地书籍'),
+      (5, '星空旅人 SS', '作者甲'),
+      (6, '星空旅人外传', '作者乙'),
+      (7, '星空旅人归来 番外', '作者甲'),
+      (8, '独立故事', '作家'),
+      (9, '【番外】独立故事', '作家'),
+    ])
+      Novel(
+        id: 0x60000000 + id,
+        title: title,
+        author: author,
+        genre: '',
+        summary: '',
+        colors: const [],
+      ),
+  ];
 }
 
 class CoverLibrary extends LibraryState {
@@ -143,6 +167,35 @@ void main() {
     ]);
     expect(books.books, hasLength(3));
     expect(localImportGroups(books, [BatchBooks.third.id]), isEmpty);
+  });
+
+  test('supplements need a matching main title and unambiguous authors', () {
+    final store = SupplementBooks();
+    addTearDown(store.dispose);
+    List<int> ids(List<int> values) => values.map((v) => 0x60000000 + v).toList();
+    final groups = suggestSupplementGroups(store, ids([1, 2, 4, 5, 7, 8, 9]));
+    expect(groups, hasLength(2));
+    expect(groups.first.volumes.map((v) => v.bookId), ids([2, 1, 4, 5]));
+    expect(groups.last.volumes.map((v) => v.bookId), ids([8, 9]));
+    expect(suggestSupplementGroups(store, ids([1, 4, 6])), isEmpty);
+    expect(suggestSupplementGroups(store, ids([4, 5])), isEmpty);
+    expect(suggestSupplementGroups(store, ids([1, 7])), isEmpty);
+  });
+
+  testWidgets('regex review is opt-in and leaves originals untouched', (tester) async {
+    final store = SupplementBooks();
+    addTearDown(store.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: LocalBookBatchPage(books: store, library: library),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('推荐合并'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('书名正则匹配'));
+    await tester.pumpAndSettle();
+    expect(find.text('找到 2 组疑似合并项'), findsOneWidget);
+    expect(find.textContaining('确认合并 '), findsNothing);
+    expect(store.series, isEmpty);
   });
 
   testWidgets('local library opens the organizer independently of import', (
