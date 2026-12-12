@@ -6,6 +6,7 @@
 
 | 文档 | 用途 |
 | --- | --- |
+| [功能与组件审计](FEATURE_AUDIT.md) | 同类入口差异、未实现与受限能力 |
 | [阅读性能与书架探索](READER_PERFORMANCE.md) | 优化范围、对照方法与进度 |
 | [纸页翻动优化 PRD](PAPER_TURN.md) | 动效范围、进度与验收 |
 | [SOURCE_BUILD.md](SOURCE_BUILD.md) | Android 构建、当前 Fork 范围和已知限制；新任务先读 |

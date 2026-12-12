@@ -187,3 +187,4 @@ key.properties
 
 !/test/bookshelf_migration_test.dart
 !/test/shelf_trace_test.dart
+!/test/reading_report_test.dart

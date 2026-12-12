@@ -602,6 +602,8 @@ void main() {
     expect(find.byType(HomeShell), findsOneWidget);
     expect(find.byType(ReaderOpeningCover), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    debugDefaultTargetPlatformOverride = null;
   });
 
   testWidgets(

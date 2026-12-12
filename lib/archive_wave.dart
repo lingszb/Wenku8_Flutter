@@ -65,7 +65,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   late final _WavePose _pose;
   late final ValueNotifier<int> _active;
   late final ValueNotifier<int> _window;
-  static const _windowStride = 4;
+  static const _windowStride = 6;
   // Floor division keeps negative lanes in the same half-open window.
   int _windowFor(int lane) => (lane / _windowStride).floor();
   int? _targetIndex;

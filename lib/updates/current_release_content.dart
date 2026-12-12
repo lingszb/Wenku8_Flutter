@@ -16,7 +16,9 @@ const releaseMaintenanceNotice = '项目以稳定维护为主，后续非必要�
 const _startup = '等待窗口尺寸就绪后显示首页，Android 12 及以上增加系统启动画面的短暂斜向淡出。';
 const _shelf = '快速滑动立体书架时复用相邻窗口中的书籍，减少集中重建。';
 const _batch = '批量移动和单本配置共用分类面板，新建自定义分类入口移至列表上方。';
+const _report = '阅读报告可点日期切换区间，查看日均和热力说明，并保存或分享汇总图片。';
 const _changes = [
+  _report,
   _startup,
   _shelf,
   _batch,
@@ -39,6 +41,7 @@ $releaseReadingNotice
 
 ### 本次更新
 
+- $_report
 - $_startup
 - $_shelf
 - $_batch
