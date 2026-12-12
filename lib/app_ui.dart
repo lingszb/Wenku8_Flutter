@@ -665,6 +665,13 @@ class GlassText extends StatelessWidget {
   );
 }
 
+Duration _pressDuration(PerformancePreferences controls, bool pressed) {
+  if (!controls.quickPress) {
+    return pressed ? NovelMotion.contact : NovelMotion.enter;
+  }
+  return Duration(milliseconds: pressed ? 80 : 180);
+}
+
 class LiquidGlass extends StatefulWidget {
   const LiquidGlass({
     super.key,
@@ -731,13 +738,7 @@ class _LiquidGlassState extends State<LiquidGlass> {
       scale: _pressed && !reduceMotion ? .97 : 1,
       duration: reduceMotion || _cancelledPress
           ? Duration.zero
-          : _pressed
-          ? (controls.quickPress
-                ? const Duration(milliseconds: 80)
-                : NovelMotion.contact)
-          : (controls.quickPress
-                ? const Duration(milliseconds: 180)
-                : NovelMotion.enter),
+          : _pressDuration(controls, _pressed),
       curve: NovelMotion.settle,
       child: NativeBackdrop(
         bypass: widget.transparent,
@@ -795,7 +796,9 @@ class _LiquidGlassState extends State<LiquidGlass> {
                         }),
                   splashFactory: NoSplash.splashFactory,
                   splashColor: Colors.transparent,
-                  highlightColor: Colors.transparent,
+                  highlightColor: reduceMotion
+                      ? Theme.of(context).colorScheme.onSurface.withValues(alpha: .08)
+                      : Colors.transparent,
                   hoverColor: Colors.transparent,
                   child: Padding(
                     padding: widget.padding,
@@ -1412,13 +1415,7 @@ class _ContentPanelState extends State<ContentPanel> {
       scale: _pressed && !reduceMotion ? .975 : 1,
       duration: reduceMotion
           ? Duration.zero
-          : _pressed
-          ? (controls.quickPress
-                ? const Duration(milliseconds: 80)
-                : NovelMotion.contact)
-          : (controls.quickPress
-                ? const Duration(milliseconds: 180)
-                : NovelMotion.enter),
+          : _pressDuration(controls, _pressed),
       curve: NovelMotion.settle,
       child: Material(
         color: widget.backgroundColor ?? Theme.of(context).colorScheme.surface,
@@ -1440,7 +1437,9 @@ class _ContentPanelState extends State<ContentPanel> {
               ? null
               : (pressed) => setState(() => _pressed = pressed),
           splashFactory: NoSplash.splashFactory,
-          highlightColor: Colors.transparent,
+          highlightColor: reduceMotion
+              ? Theme.of(context).colorScheme.onSurface.withValues(alpha: .08)
+              : Colors.transparent,
           child: ArchiveIconContact(
             pressed: _pressed,
             activation: _iconActivation,
@@ -1488,13 +1487,7 @@ class _JellyTapSurfaceState extends State<JellyTapSurface> {
       // settling scale on the card while its list is already flinging.
       duration: reduceMotion || _cancelledPress
           ? Duration.zero
-          : _pressed
-          ? (controls.quickPress
-                ? const Duration(milliseconds: 80)
-                : NovelMotion.contact)
-          : (controls.quickPress
-                ? const Duration(milliseconds: 180)
-                : NovelMotion.enter),
+          : _pressDuration(controls, _pressed),
       curve: NovelMotion.settle,
       child: Material(
         color: Colors.transparent,
@@ -1502,7 +1495,9 @@ class _JellyTapSurfaceState extends State<JellyTapSurface> {
           key: widget.tapKey,
           enableFeedback: false,
           splashFactory: NoSplash.splashFactory,
-          highlightColor: Colors.transparent,
+          highlightColor: reduceMotion
+              ? Theme.of(context).colorScheme.onSurface.withValues(alpha: .08)
+              : Colors.transparent,
           onTapCancel: widget.onTap == null
               ? null
               : () => _cancelledPress = true,

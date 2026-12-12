@@ -6563,8 +6563,12 @@ class _ReaderPageState extends State<ReaderPage>
         _catalogueOpen ||
         _toolsOpen ||
         _findOpen ||
-        ModalRoute.of(context)?.isCurrent != true)
+        _noteOpen ||
+        _detailsOpen ||
+        _restoring ||
+        ModalRoute.of(context)?.isCurrent != true) {
       return;
+    }
     switch (action) {
       case ReaderEdgeAction.catalogue:
         unawaited(_catalogue());

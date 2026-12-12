@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'package:wenku8_flutter/local_platform.dart';
-import 'package:wenku8_flutter/performance_preferences.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -18,6 +16,8 @@ import 'package:wenku8_flutter/illustration_placement.dart';
 import 'package:wenku8_flutter/listening/controller.dart';
 import 'package:wenku8_flutter/listening/models.dart';
 import 'package:wenku8_flutter/listening/widgets.dart';
+import 'package:wenku8_flutter/local_platform.dart';
+import 'package:wenku8_flutter/performance_preferences.dart';
 import 'package:wenku8_flutter/pages.dart';
 import 'package:wenku8_flutter/local_book_media.dart';
 import 'package:wenku8_flutter/reader_illustrations.dart';
@@ -93,12 +93,15 @@ void main() {
     final old = ReaderPreferences.fromJson({'edgeBrightness': true});
     expect(old.leftEdge, ReaderEdgeAction.brightness);
     expect(old.rightEdge, ReaderEdgeAction.off);
-    final custom = old.copyWith(leftEdge: ReaderEdgeAction.catalogue,
-      rightEdge: ReaderEdgeAction.night);
+    final custom = old.copyWith(
+      leftEdge: ReaderEdgeAction.catalogue,
+      rightEdge: ReaderEdgeAction.night,
+    );
     final restored = ReaderPreferences.fromJson(custom.toJson());
     expect(restored.leftEdge, ReaderEdgeAction.catalogue);
     expect(restored.rightEdge, ReaderEdgeAction.night);
-    final prefs = const PerformancePreferences().withMaterial(SurfaceMode.frosted)
+    final prefs = const PerformancePreferences()
+        .withMaterial(SurfaceMode.frosted)
         .withOption(VisualOption.noPress, true);
     await state.setPerformance(prefs.withEnabled(true));
     expect(state.performance.blur, isFalse);
@@ -116,17 +119,35 @@ void main() {
   testWidgets('侧边下滑仅在有效松手时触发一次', (tester) async {
     SharedPreferences.setMockInitialValues({});
     state = await LibraryState.load();
-    await state.setReaderPreferences(state.readerPreferences.copyWith(
-      leftEdge: ReaderEdgeAction.catalogue), persist: false);
+    await state.setReaderPreferences(
+      state.readerPreferences.copyWith(leftEdge: ReaderEdgeAction.catalogue),
+      persist: false,
+    );
     final events = <ReaderEdgeAction>[];
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Center(
-      child: SizedBox(width: 20, height: 320, child: ReaderBrightnessGesture(
-        state: state, right: false, onChanged: (_, _) => fail('误调亮度'),
-        onShortcut: events.add,
-      )),
-    ))));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 20,
+              height: 320,
+              child: ReaderBrightnessGesture(
+                state: state,
+                right: false,
+                onChanged: (_, _) => fail('误调亮度'),
+                onShortcut: events.add,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
     final edge = find.byType(ReaderBrightnessGesture);
-    for (final offset in const [Offset(0, 40), Offset(100, 10), Offset(0, -90)]) {
+    for (final offset in const [
+      Offset(0, 40),
+      Offset(100, 10),
+      Offset(0, -90),
+    ]) {
       await tester.drag(edge, offset);
     }
     final gesture = await tester.startGesture(tester.getCenter(edge));
@@ -569,11 +590,19 @@ void main() {
         }
         await tester.tap(find.byKey(const ValueKey('reader-operations-entry')));
         await tester.pumpAndSettle();
-        expect(find.byKey(ValueKey('reader-mode-${mode.name}')), findsOneWidget);
-        expect(find.descendant(of: find.byType(ReaderTools), matching: find.text('听书')), findsNothing);
-        Navigator.of(
-          tester.element(find.byType(ReaderTools)),
-        ).pop(const ReaderStartAutoScroll());
+        expect(
+          find.byKey(ValueKey('reader-mode-${mode.name}')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(ReaderTools),
+            matching: find.text('听书'),
+          ),
+          findsNothing,
+        );
+        Navigator.of(tester.element(find.byType(ReaderTools)))
+            .pop(const ReaderStartAutoScroll());
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
         final paged = mode == ReaderMode.paged
