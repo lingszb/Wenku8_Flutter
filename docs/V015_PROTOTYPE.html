@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>纸间 · 0.1.5 交互草图</title>
+<style>
+*{box-sizing:border-box}
+body{--paper:#f4f3ef;--surface:#fdfcfa;--ink:#222925;--muted:#59645d;--line:#d6dbd4;--accent:#245e50;--button:#fff;color:var(--ink);background:var(--paper);font:16px/1.6 system-ui,sans-serif;margin:0;padding:clamp(12px,4vw,54px)}
+body.dark{--paper:#191919;--surface:#242424;--ink:#f2f2f2;--muted:#babfb9;--line:#444b46;--accent:#abdacc;--button:#18221f}
+main{max-width:890px;margin:auto;display:grid;grid-template-columns:1fr minmax(0,408px);gap:8%;align-items:start}
+aside{padding-top:32px}
+h1,h2,h3,p{margin:0 0 14px}h1,h2{font:600 34px/1.35 Georgia,"Noto Serif SC",serif;letter-spacing:.03em}h2{font-size:27px}
+small,aside p,.note{color:var(--muted);font-size:14px}
+small{display:block;letter-spacing:.07em;margin-bottom:14px}
+button,label{color:inherit;font:inherit;min-height:48px;cursor:pointer}
+button{border:1px solid var(--line);border-radius:15px;background:transparent;padding:9px 14px}
+button:hover,button:focus-visible,label:hover{outline:2px solid var(--accent);outline-offset:1px}
+button[aria-pressed=true],.primary{background:var(--accent);color:var(--button);border-color:transparent}
+button:disabled{opacity:.55;cursor:default}
+nav{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:24px 0}
+section{background:var(--surface);border:1px solid var(--line);border-radius:30px;padding:24px;min-height:580px;box-shadow:0 18px 44px #252e2110;min-width:0}
+header,.row,label{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{margin-bottom:24px;color:var(--muted);font-size:14px}
+.row>*{flex:1;min-width:48px}
+.full{width:100%;margin-top:12px}
+.card{border:1px solid var(--line);border-radius:18px;padding:18px;margin:16px 0}
+.card p:last-child{margin:0}
+.line,label{padding:13px 0;border-bottom:1px solid var(--line)}
+b{font-size:25px;font-variant-numeric:tabular-nums}
+input{accent-color:var(--accent);width:22px;height:22px}
+.scene{height:252px;display:flex;justify-content:center;align-items:end;gap:2%;padding:26px 0 18px;background:radial-gradient(ellipse at bottom,#8773512a,transparent 68%);border-bottom:2px solid var(--line);perspective:850px;margin:0 0 23px}
+.book{height:82%;width:11%;border-radius:5px 2px 2px 4px;writing-mode:vertical-rl;letter-spacing:.18em;color:#fff8e4;text-align:center;line-height:1;display:grid;place-content:center;background:linear-gradient(90deg,#0002,#fff2 12%,transparent 28%,transparent 80%,#0003),var(--cover);box-shadow:2px 5px 7px #0003;transition:width .22s,transform .22s}
+.book.active{width:40%;height:96%;font:22px Georgia,serif;transform:translateY(-9px) rotateY(-20deg);box-shadow:inset 5px 0 #0002,inset 7px 0 #fff3,4px -3px #ddd2b5,6px -5px var(--cover),7px 10px 14px #0003}
+.chart{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin:16px 0}
+.chart i{display:block;aspect-ratio:1;border-radius:5px;background:var(--tone);opacity:var(--intensity)}
+.chart .empty{background:transparent;outline:1px solid var(--line);outline-offset:-1px;opacity:1}
+#message{color:var(--accent);font-size:14px;margin-top:15px}
+@media(max-width:720px){main{display:block;max-width:440px}aside{padding-top:0}aside h1{font-size:23px}nav{margin:10px 0}section{padding:18px;margin-top:16px;min-height:0}aside p{margin:5px 0}}
+@media(prefers-reduced-motion:reduce){.book{transition:none}}
+</style>
+<main>
+<aside>
+<small>纸间　/　0.1.5　　交互研究</small>
+<h1>从导入到读完</h1>
+<p>选一个场景，试试操作。所有书名与统计均为示例，不读取文件，不保存数据。</p>
+<nav aria-label="选择场景">
+<button aria-pressed="true">立体书架</button><button aria-pressed="false">导入结果</button>
+<button aria-pressed="false">番外合并</button><button aria-pressed="false">阅读报告</button>
+</nav>
+<div class="row"><button id="dark" aria-pressed="false">深色模式</button><button id="reset">重置示例</button></div>
+<p id="hint" style="margin-top:22px"></p>
+</aside>
+<section>
+<header><span>纸间</span><span id="counter"></span></header>
+<article>
+<h2>最近阅读</h2>
+<div class="scene" aria-hidden="true"></div>
+<div class="row"><button id="prev" aria-label="上一本">←</button><strong id="title" style="text-align:center;flex:2"></strong><button id="next" aria-label="下一本">→</button></div>
+<button class="full primary" id="read">继续阅读</button>
+</article>
+<article hidden>
+<h2>已检查 4 个文件</h2>
+<div class="card row"><span><b id="added">1</b><br>新增</span><span><b>2</b><br>已有</span><span><b id="fail">1</b><br>失败</span></div>
+<p class="line">新增 · 北岸　番外</p>
+<details><summary>已有 2 本 · 展开查看</summary><p class="note">北岸（改名副本）<br>北岸　番外（重复文件）</p></details>
+<div class="card"><strong id="error">远山纪行.epub</strong><p id="reason" class="note">读取授权已失效，请重新选择此文件。</p><button id="retry" class="full">模拟重新授权并重试</button></div>
+<button id="review" class="primary full">核对 1 组番外</button>
+</article>
+<article hidden>
+<h2>按书名找番外</h2>
+<p class="note">《北岸》 · 林遥</p>
+<div class="card">
+<strong>书名一致，番外作者待核对</strong>
+<p class="note">去掉“番外”后与正篇同名。当前仅有一个匹配的正篇，未自动勾选。</p>
+<p class="line">01　北岸 · 正篇</p>
+<label for="extra">02　北岸 · 番外<input type="checkbox" id="extra"></label>
+</div>
+<p id="diff">保留 1 卷 · 新增 0 卷</p>
+<button class="full" id="undo">还原草稿</button>
+<button class="primary full" id="save" disabled>模拟保存合并</button>
+</article>
+<article hidden>
+<h2>阅读报告</h2>
+<button id="range" class="full">最近 7 天　⌄</button>
+<div id="report" class="card">
+<small id="period"></small><b id="hours"></b>
+<p id="volume"></p>
+<div class="chart" role="img" aria-label="示例热力图，下方提供每日时长"></div>
+<p class="note">颜色越深，阅读越久。空心表示无记录。</p>
+<details><summary>查看每天的分钟数</summary><p id="days" class="note"></p></details>
+<p id="name" style="text-align:right">小满</p>
+</div>
+<label for="anon">匿名分享<input type="checkbox" id="anon"></label>
+<button class="primary full" id="export">预览分享内容</button>
+</article>
+<div role="status" id="message"></div>
+</section></main>
+<script>
+const el=id=>document.getElementById(id), buttons=[...document.querySelectorAll('nav button')];
+const say=s=>el('message').textContent=s;
+const hints=['观察焦点书与相邻书的层次。此处只验证选书路径，不模拟实际惯性或 GPU 性能。','重复文件不会算成新增。重试只涉及失败项，其余结果不变。','缺少作者信息时保留人工判断。先比较卷序，再决定是否合并。','点日期切换 7 天或 30 天。试试匿名分享，检查预览是否还带有签名。'];
+function show(n){
+ buttons.forEach((b,i)=>b.setAttribute('aria-pressed',i===n));
+ document.querySelectorAll('article').forEach((a,i)=>a.hidden=i!==n);
+ el('hint').textContent=hints[n];el('counter').textContent='0'+(n+1)+' / 04';say('');
+}
+buttons.forEach((b,i)=>b.onclick=()=>show(i));show(0);
+el('dark').onclick=()=>el('dark').setAttribute('aria-pressed',document.body.classList.toggle('dark'));
+el('reset').onclick=()=>location.reload();
+const titles=['雨季来信','长夜','北岸','潮汐图','海风集'], tones=['#756056','#465669','#245e50','#765057','#705d36'];
+let active=2;
+titles.forEach((s,i)=>{let node=document.createElement('div');node.className='book';node.textContent=s;node.style.setProperty('--cover',tones[i]);document.querySelector('.scene').append(node)});
+function selectBook(step){
+ active=(active+step+5)%5;
+ document.querySelectorAll('.book').forEach((b,i)=>b.classList.toggle('active',i===active));
+ el('title').textContent=titles[active];say('第 '+(active+1)+' 本，共 5 本 · 上次读到第 '+(active+6)+' 章');
+}
+el('next').onclick=()=>selectBook(1);el('prev').onclick=()=>selectBook(-1);selectBook(0);
+el('read').onclick=()=>say('模拟续读《'+titles[active]+'》第 '+(active+6)+' 章，未改变原进度。');
+el('retry').onclick=()=>{el('added').textContent='2';el('fail').textContent='0';el('retry').hidden=true;el('reason').textContent='授权已恢复，新增 1 本';say('4 个文件已处理，未再次导入已有书籍。')};
+el('review').onclick=()=>{show(2);el('extra').focus()};
+function update(){const checked=el('extra').checked;el('diff').textContent='保留 1 卷 · 新增 '+Number(checked)+' 卷';el('save').disabled=!checked;say('')}
+el('extra').onchange=update;el('undo').onclick=()=>{el('extra').checked=false;update();say('已恢复原草稿。')};
+el('save').onclick=()=>say('模拟完成 · 共 2 卷。未改写本机书库。');
+let interval=7;
+function draw(){
+ const data=Array.from({length:interval},(_,i)=>[12,0,45,30,null,60,18][i%7]), mins=data.reduce((a,b)=>a+b,0);
+ el('period').textContent='近 '+interval+' 天 · '+data.filter(Boolean).length+' 天有阅读';
+ el('range').textContent='最近 '+interval+' 天　⌄';el('hours').textContent=Math.floor(mins/60)+' 小时 '+mins%60+' 分';
+ el('volume').textContent=interval===7?'82 页 · 24,610 字':'314 页 · 87,020 字';
+ el('days').textContent=data.map(v=>v??'未记录').join('、');
+ const chart=document.querySelector('.chart');chart.replaceChildren();
+ data.forEach(v=>{const block=document.createElement('i');block.style.setProperty('--tone','var(--accent)');block.style.setProperty('--intensity',.13+.87*v/60);if(v===null)block.className='empty';chart.append(block)});
+ el('name').hidden=el('anon').checked;say('');
+}
+el('range').onclick=()=>{interval=37-interval;draw()};el('anon').onchange=draw;
+el('export').onclick=()=>say(el('period').textContent+' · '+el('hours').textContent+' · '+el('volume').textContent+' · 热力图'+(el('anon').checked?' · 匿名，未包含个人信息':' · 签名「小满」'));draw();
+</script></html>

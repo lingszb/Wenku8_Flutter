@@ -880,3 +880,7 @@ test/bookshelf_migration_test.dart
 test/shelf_trace_test.dart
 test/reading_report_test.dart
 docs/FEATURE_AUDIT.md
+docs/V015_RESEARCH.md
+docs/V015_PERFORMANCE.md
+docs/V015_DESIGN.md
+docs/V015_PROTOTYPE.html
