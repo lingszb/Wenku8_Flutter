@@ -6,6 +6,7 @@
 
 | 文档 | 用途 |
 | --- | --- |
+| [纸页翻动优化 PRD](PAPER_TURN.md) | 动效范围、进度与验收 |
 | [SOURCE_BUILD.md](SOURCE_BUILD.md) | Android 构建、当前 Fork 范围和已知限制；新任务先读 |
 | [CI_CD.md](CI_CD.md)、[RELEASING.md](RELEASING.md) | PR 门禁、APK、独立签名、Tag 发布与回滚限制 |
 | [CUSTOM_SPEECH.md](CUSTOM_SPEECH.md) | Microsoft SSML / OpenAI Speech 配置、凭据与协议边界 |

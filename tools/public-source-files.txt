@@ -257,6 +257,7 @@ docs/DESIGN.md
 docs/CLOUD_IMPORT.md
 docs/HAPTICS.md
 docs/ICON_SYSTEM.md
+docs/PAPER_TURN.md
 docs/READER.md
 docs/READING_STATISTICS.md
 docs/READING_WIDGETS.md
