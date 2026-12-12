@@ -1674,7 +1674,6 @@ class _ImportJob {
     this.document,
     this.freshOriginal = false,
     this.recoverDamagedEpub = false,
-    this.knownIncomplete = const {},
   });
   final String root, name;
   final Map<int, String> known;
@@ -1688,7 +1687,6 @@ class _ImportJob {
   final LocalDocumentInput? document;
   final bool freshOriginal;
   final bool recoverDamagedEpub;
-  final Set<int> knownIncomplete;
 }
 
 class _ImportedFile {
@@ -1740,9 +1738,6 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
   if (job.known[id] case final previous?) {
     if (previous != digest) {
       throw const FormatException('本地书籍标识冲突，原书已保留');
-    }
-    if (!job.recoverDamagedEpub && job.knownIncomplete.contains(id)) {
-      throw const FormatException('书库中仅保存了这本书的可读部分，不能作为完整原书同步或恢复；请重新获取完整原件');
     }
     return _ImportedFile(id, digest);
   }
@@ -1885,9 +1880,10 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
         const {},
       );
     } else {
+      // The original has already been validated and hashed above. A bridge
+      // providing decoded text needs no second full-file byte allocation.
       final input = job.input ??
-          LocalBookInput(job.name, await file!.readAsBytes(), text: job.text);
-      _validateInput(input.name, input.bytes.length);
+          LocalBookInput(job.name, Uint8List(0), text: job.text!);
       parsed = _parseIdentifiedBook(
         input,
         id,
@@ -3077,10 +3073,6 @@ class LocalBookStore extends ChangeNotifier
           document: selectedInput,
           freshOriginal: freshOriginal,
           recoverDamagedEpub: recoverDamagedEpub,
-          knownIncomplete: {
-            for (final id in _sources.keys)
-              if (isIncompleteBook(id)) id,
-          },
           known: {
             for (final e in _sources.entries)
               e.key: e.value['digest'] as String,
@@ -3088,7 +3080,19 @@ class LocalBookStore extends ChangeNotifier
           },
         ),
         debugLabel: 'local-book-import',
-      );
+      ).then((imported) {
+        // The worker returns no novel only for a verified digest match.
+        // Check that single record while still holding the serialized write,
+        // before renewing any grant or accepting the existing book.
+        if (imported.novel == null &&
+            !recoverDamagedEpub &&
+            isIncompleteBook(imported.id)) {
+          throw const FormatException(
+            '书库中仅保存了这本书的可读部分，不能作为完整原书同步或恢复；请重新获取完整原件',
+          );
+        }
+        return imported;
+      });
       final _ImportedFile imported;
       if (linkedOriginalReference != null) {
         imported = await (documentAccess as LocalDocumentImportAccess)
