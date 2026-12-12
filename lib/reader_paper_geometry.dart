@@ -11,11 +11,16 @@ class ReaderPaperGeometry {
     required double progress,
     required double touchY,
     double tilt = 0,
+    this.single = false,
   }) {
     final turn = progress.clamp(0.0, 1.0);
-    final angle = turn * math.pi;
-    lift = turn == 0 || turn == 1 ? 0 : math.sin(angle);
-    final sweep = 1.75 * lift;
+    // A single leaf leaves the viewport as soon as the hinge tangent
+    // passes 90 degrees. Spend the remaining travel approaching that point.
+    final angle = (single ? turn * (1 - .28 * turn) : turn) * math.pi;
+    final arcLift = turn == 0 || turn == 1 ? 0.0 : math.sin(angle);
+    // Fade the cast shadow as the sheet exits the single-page viewport.
+    lift = single ? arcLift * ((1 - turn) * 5).clamp(0.0, 1.0) : arcLift;
+    final sweep = 1.75 * arcLift;
     final hingeAngle = angle - sweep / 2;
     final fold = sweep == 0
         ? (turn == 0 ? 1.0 : 0.0)
@@ -51,8 +56,13 @@ class ReaderPaperGeometry {
 
     front = ReaderPaperMesh._(size, 0, fold, project, normal);
     back = ReaderPaperMesh._(size, fold, 1, project, normal);
-    sheet = Path.combine(PathOperation.union, front.outline, back.outline);
+    sheet = front.indices.isEmpty
+        ? back.outline
+        : back.indices.isEmpty
+        ? front.outline
+        : Path.combine(PathOperation.union, front.outline, back.outline);
   }
+  final bool single;
   final Size size;
   final double gap;
   late final double lift;
@@ -68,7 +78,8 @@ class ReaderPaperMesh {
     Offset Function(double u, double v) project,
     double Function(double u) normal,
   ) {
-    const strips = 12;
+    // Share a fixed budget across both faces, including near the fold.
+    final strips = size.isEmpty ? 0 : ((end - start) * 24).ceil();
     positions = Float32List((strips + 1) * 4);
     uv = Float32List(positions.length);
     normals = List<double>.filled((strips + 1) * 2, 0);
@@ -78,7 +89,7 @@ class ReaderPaperMesh {
 
     final bottom = <Offset>[];
     for (var i = 0; i <= strips; i++) {
-      final u = start + (end - start) * i / strips;
+      final u = i == strips ? end : start + (end - start) * i / strips;
       final top = project(u, 0);
       final foot = project(u, 1);
       bottom.add(foot);
