@@ -95,6 +95,28 @@ void main() {
     );
   });
 
+  test('single paper keeps moving late and clears the viewport', () {
+    ReaderPaperGeometry at(double t) => ReaderPaperGeometry(
+      size: const Size(400, 700),
+      gap: 0,
+      progress: t,
+      touchY: .5,
+      single: true,
+    );
+    var right = 400.0;
+    for (var i = 0; i <= 100; i++) {
+      final page = at(i / 100);
+      final edge = page.sheet.getBounds().right;
+      expect(edge, lessThanOrEqualTo(right + .001));
+      if (i == 80) expect(edge, greaterThan(1));
+      right = edge;
+      expect(page.front.indices.length + page.back.indices.length,
+          lessThanOrEqualTo(25 * 6));
+    }
+    expect(right, closeTo(0, .001));
+    expect(at(1).lift, 0);
+  });
+
   testWidgets('single image leaf expands across asymmetric text margins', (
     tester,
   ) async {

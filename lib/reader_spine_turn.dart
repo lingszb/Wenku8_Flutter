@@ -28,12 +28,17 @@ class ReaderPaperClock extends ChangeNotifier {
     notifyListeners();
   }
 
-  ReaderPaperGeometry geometry(Size size, double gap) =>
-      _cached?.size == size && _cached?.gap == gap
+  ReaderPaperGeometry geometry(
+    Size size,
+    double gap, {
+    bool single = false,
+  }) =>
+      _cached?.size == size && _cached?.gap == gap && _cached?.single == single
       ? _cached!
       : (_cached = ReaderPaperGeometry(
           size: size,
           gap: gap,
+          single: single,
           progress: animation.value.clamp(0.0, 1.0),
           touchY: _touchY,
           tilt: _tilt,
@@ -156,6 +161,13 @@ class ReaderPaperPainter extends SnapshotPainter {
     notifyListeners();
   }
 
+  // Scroll notifications can reach paint before active flags are rebuilt.
+  // Live layers and snapshots must agree on which spread owns the endpoint.
+  bool get _flat =>
+      !config.active || clock.animation.value == 0 || clock.animation.value == 1;
+  bool get _hiddenAtRest =>
+      config.active && _flat && config.incoming != (clock.animation.value == 1);
+
   double _hinge(Size size) => config.single
       ? (config.fromRight ? 0 : size.width)
       : (config.left ? size.width + config.gap : -config.gap);
@@ -172,18 +184,20 @@ class ReaderPaperPainter extends SnapshotPainter {
     Size size,
     PaintingContextCallback painter,
   ) {
-    if (!config.active) {
+    if (_hiddenAtRest) return;
+    if (_flat) {
       painter(context, offset);
       return;
     }
-    final geometry = clock.geometry(size, config.gap);
+    final geometry = clock.geometry(size, config.gap, single: config.single);
     final obstruction = config.incoming
         ? geometry.sheet
         : geometry.back.outline;
+    final occluder = _path(obstruction, size);
     final visible = Path.combine(
       PathOperation.difference,
       Path()..addRect(Offset.zero & size),
-      _path(obstruction, size),
+      occluder,
     );
     if (visible.getBounds().isEmpty) return;
     // Reader paragraphs and illustrations retain composited layers. A canvas-
@@ -198,7 +212,7 @@ class ReaderPaperPainter extends SnapshotPainter {
       canvas.save();
       canvas.translate(offset.dx, offset.dy);
       canvas.drawPath(
-        _path(obstruction, size).shift(Offset(_sign * geometry.lift * 3, 1)),
+        occluder.shift(Offset(_sign * geometry.lift * 3, 1)),
         Paint()
           ..color = const Color(
             0xff000000,
@@ -227,7 +241,8 @@ class ReaderPaperPainter extends SnapshotPainter {
       _lastImage = identityHashCode(image);
       snapshotCount++;
     }
-    if (!config.active) {
+    if (_hiddenAtRest) return;
+    if (_flat) {
       context.canvas.drawImageRect(
         image,
         Offset.zero & sourceSize,
@@ -247,20 +262,24 @@ class ReaderPaperPainter extends SnapshotPainter {
       });
       return;
     }
-    final geometry = clock.geometry(size, config.gap), canvas = context.canvas;
+    final geometry = clock.geometry(size, config.gap, single: config.single);
+    final canvas = context.canvas;
     canvas.save();
     canvas.translate(offset.dx, offset.dy);
     canvas.transform(_matrix(size).storage);
     if (!_back) {
       // Complementary ownership also works when a backwards PageView paints
       // its destination before the outgoing leaf. No overlapping ink planes.
-      final visible = Path.combine(
-        PathOperation.difference,
-        geometry.front.outline,
-        geometry.back.outline,
-      );
       canvas.save();
-      canvas.clipPath(visible);
+      if (geometry.back.indices.isNotEmpty) {
+        canvas.clipPath(
+          Path.combine(
+            PathOperation.difference,
+            geometry.front.outline,
+            geometry.back.outline,
+          ),
+        );
+      }
       _paintFace(
         canvas,
         geometry.front,
@@ -296,27 +315,26 @@ class ReaderPaperPainter extends SnapshotPainter {
     required Size size,
   }) {
     if (mesh.indices.isEmpty) return;
-    Int32List colors(bool ink) => Int32List.fromList([
-      for (final normal in mesh.normals)
-        if (ink)
-          Color.lerp(
-                const Color(0xffffffff),
-                const Color(0xff000000),
-                (1 - normal.abs()) * .18 * lift,
-              )!
-              .withValues(alpha: back && config.single ? .075 * lift : 1)
-              .toARGB32()
-        else
-          Color.lerp(
-            config.paper,
-            const Color(0xff000000),
-            (1 - normal.abs()) * .18 * lift,
-          )!.toARGB32(),
-    ]);
+    final paperColors = Int32List(mesh.normals.length);
+    final inkColors = Int32List(mesh.normals.length);
+    final alpha = back && config.single ? (.075 * lift * 255).round() : 255;
+    // Both vertices of a strip share the same tangent. Ease the shading
+    // into a narrow contact shadow and a softer shoulder at the fold.
+    for (var i = 0; i < mesh.normals.length; i += 2) {
+      final bend = 1 - mesh.normals[i].abs();
+      final shade = lift * bend * (.08 + .16 * bend * bend);
+      final gray = ((1 - shade) * 255).round();
+      inkColors[i] = inkColors[i + 1] = (alpha << 24) | (gray * 0x010101);
+      paperColors[i] = paperColors[i + 1] = Color.lerp(
+        config.paper,
+        const Color(0xff000000),
+        shade,
+      )!.toARGB32();
+    }
     final surface = ui.Vertices.raw(
       ui.VertexMode.triangles,
       mesh.positions,
-      colors: colors(false),
+      colors: paperColors,
       indices: mesh.indices,
     );
     canvas.drawVertices(surface, BlendMode.srcOver, Paint());
@@ -332,7 +350,7 @@ class ReaderPaperPainter extends SnapshotPainter {
       ui.VertexMode.triangles,
       mesh.positions,
       textureCoordinates: uv,
-      colors: colors(true),
+      colors: inkColors,
       indices: mesh.indices,
     );
     canvas.drawVertices(

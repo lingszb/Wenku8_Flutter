@@ -260,7 +260,9 @@ void main() {
         final textBounds = tester.getRect(body);
         final progress = leaf.animation.value;
         double exposureAt(double y) {
-          final sheet = leaf.clock!.geometry(bounds.size, leaf.gap).sheet;
+          final sheet = leaf.clock!
+              .geometry(bounds.size, leaf.gap, single: leaf.single)
+              .sheet;
           final row = Path()..addRect(Rect.fromLTWH(0, y, bounds.width, 1));
           return bounds.width -
               Path.combine(
@@ -286,6 +288,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(active, findsNothing);
         expect(pager.page, closeTo(startPage, .0001));
+        expect(leaf.animation.value, 0);
 
         final next = await tester.startGesture(
           center.translate(-forward * width * .25, 0),
