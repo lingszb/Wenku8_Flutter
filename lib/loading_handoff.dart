@@ -60,7 +60,7 @@ class _LoadingHandoffState extends State<LoadingHandoff> {
   @override
   Widget build(BuildContext context) {
     if (MediaQuery.disableAnimationsOf(context)) return widget.child;
-    final opacity = widget.animation.drive(
+    late final fade = widget.animation.drive(
       CurveTween(
         curve: Interval(widget.start, widget.end, curve: Curves.easeOutCubic),
       ),
@@ -75,7 +75,7 @@ class _LoadingHandoffState extends State<LoadingHandoff> {
               child: ExcludeSemantics(
                 child: widget.crossfade
                     ? FadeTransition(
-                        opacity: ReverseAnimation(opacity),
+                        opacity: ReverseAnimation(fade),
                         child: RepaintBoundary(child: widget.placeholder),
                       )
                     : _SkeletonRemainder(
@@ -90,7 +90,7 @@ class _LoadingHandoffState extends State<LoadingHandoff> {
             ),
           ),
         widget.crossfade
-            ? FadeTransition(opacity: opacity, child: widget.child)
+            ? FadeTransition(opacity: fade, child: widget.child)
             : widget.child,
       ],
     );
@@ -133,7 +133,14 @@ class _SkeletonRemainderRender extends RenderProxyBox {
   Axis axis;
   Offset travel;
   final _clip = LayerHandle<ClipPathLayer>();
-  void _tick() => markNeedsPaint();
+  double? _last;
+  void _tick() {
+    final value = animation.value.clamp(start, end);
+    if (_last == value) return;
+    _last = value;
+    markNeedsPaint();
+  }
+
   void update(
     Animation<double> value,
     double from,
@@ -146,6 +153,7 @@ class _SkeletonRemainderRender extends RenderProxyBox {
       animation = value;
       if (attached) animation.addListener(_tick);
     }
+    _last = null;
     start = from;
     end = to;
     axis = direction;
@@ -172,7 +180,10 @@ class _SkeletonRemainderRender extends RenderProxyBox {
       end,
       curve: Curves.easeOutCubic,
     ).transform(animation.value.clamp(0.0, 1.0));
-    if (progress == 1 || child == null || size.isEmpty) return;
+    if (progress == 1 || child == null || size.isEmpty) {
+      _clip.layer = null;
+      return;
+    }
     if (progress == 0) {
       super.paint(context, offset);
       return;
@@ -184,6 +195,10 @@ class _SkeletonRemainderRender extends RenderProxyBox {
       size.width * (axis == Axis.horizontal ? progress : 1),
       size.height * (axis == Axis.vertical ? progress : 1),
     ).shift(travel * (1 - progress)).intersect(bounds);
+    if (revealed.isEmpty) {
+      super.paint(context, offset);
+      return;
+    }
     final remainder = Path()
       ..fillType = PathFillType.evenOdd
       ..addRect(bounds)

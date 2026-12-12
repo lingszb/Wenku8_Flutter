@@ -464,6 +464,27 @@ class _ArchiveShelfSkeletonPainter extends CustomPainter {
       ..color = ink.withValues(alpha: dark ? .0825 : .0625);
     canvas.save();
     canvas.clipRect(Offset.zero & size);
+    // Every volume shares the same projection. Only translation varies.
+    final front = Offset(spine, spine * .1);
+    final depth = Offset(
+      g * ArchiveShelfGeometry.depthX,
+      g * ArchiveShelfGeometry.depthY,
+    );
+    final foot = Offset(0, h);
+    final side = Path()
+      ..addPolygon([front, front + depth, front + depth + foot, front + foot], true);
+    final top = Path()
+      ..addPolygon([Offset.zero, front, front + depth, depth], true);
+    final face = Path()
+      ..addPolygon([Offset.zero, front, front + foot, foot], true);
+    final board = Paint()..color = base;
+    final paper = Paint()..color = Color.lerp(base, ink, .035)!;
+    final spineInk = Paint()..color = Color.lerp(base, ink, .065)!;
+    final projection = Matrix4.identity()
+      ..setEntry(0, 0, ArchiveShelfGeometry.depthX)
+      ..setEntry(1, 0, ArchiveShelfGeometry.depthY)
+      ..setEntry(0, 3, front.dx)
+      ..setEntry(1, 3, front.dy);
     for (var i = -edge; i <= edge; i++) {
       final weight = i.abs() < 1.48
           ? math.pow(math.cos(i / 1.48 * math.pi / 2), 2).toDouble()
@@ -481,31 +502,13 @@ class _ArchiveShelfSkeletonPainter extends CustomPainter {
                         1,
                       )),
           );
-      final front = Offset(spine, spine * .1);
-      final depth = Offset(
-        g * ArchiveShelfGeometry.depthX,
-        g * ArchiveShelfGeometry.depthY,
-      );
-      final side = Path()
-        ..addPolygon([
-          origin + front,
-          origin + front + depth,
-          origin + front + depth + Offset(0, h),
-          origin + front + Offset(0, h),
-        ], true);
-      canvas.drawPath(side, Paint()..color = base);
-      canvas.drawPath(side, rule);
-      // Cover and two metadata bands are projected onto the same face, rather
-      // than floating screen-space rectangles over neighbouring files.
+      if (origin.dx > size.width || origin.dx + spine + depth.dx < 0) continue;
       canvas.save();
-      canvas.transform(
-        (Matrix4.identity()
-              ..setEntry(0, 0, ArchiveShelfGeometry.depthX)
-              ..setEntry(1, 0, ArchiveShelfGeometry.depthY)
-              ..setEntry(0, 3, origin.dx + spine)
-              ..setEntry(1, 3, origin.dy + spine * .1))
-            .storage,
-      );
+      canvas.translate(origin.dx, origin.dy);
+      canvas.drawPath(side, board);
+      canvas.drawPath(side, rule);
+      canvas.save();
+      canvas.transform(projection.storage);
       canvas.drawRect(Rect.fromLTWH(10, 10, g - 20, h - 54), placeholder);
       canvas.drawRect(Rect.fromLTWH(10, h - 31, (g - 20) * .7, 5), placeholder);
       canvas.drawRect(
@@ -513,24 +516,11 @@ class _ArchiveShelfSkeletonPainter extends CustomPainter {
         placeholder,
       );
       canvas.restore();
-      final top = Path()
-        ..addPolygon([
-          origin,
-          origin + front,
-          origin + front + depth,
-          origin + depth,
-        ], true);
-      canvas.drawPath(top, Paint()..color = Color.lerp(base, ink, .035)!);
+      canvas.drawPath(top, paper);
       canvas.drawPath(top, rule);
-      final face = Path()
-        ..addPolygon([
-          origin,
-          origin + front,
-          origin + front + Offset(0, h),
-          origin + Offset(0, h),
-        ], true);
-      canvas.drawPath(face, Paint()..color = Color.lerp(base, ink, .065)!);
+      canvas.drawPath(face, spineInk);
       canvas.drawPath(face, rule);
+      canvas.restore();
     }
     canvas.restore();
   }
