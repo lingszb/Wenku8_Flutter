@@ -23,7 +23,7 @@
 | 听书声音增强 | `listening/enhancement.dart`、`enhancement_controls.dart` | 清晰、温暖和增益有数据模型，但配置与写入总是复位，无音效处理。系统与自定义朗读不受此结论影响 |
 | 文档转换 | Android `BookArchiveImport.kt`、`portable_book_prepare.dart` | 原生入口只放行 TXT、EPUB。BookMarkupImport 无转换体，PDF 入口直接抛不支持。词典 MOBI 支持不等于可导入 MOBI 书籍 |
 | 报告高级定制 | `reading_report_page.dart` | 已支持配色和可选签名，模板切换与模块排序仍未开放 |
-| 阅读页数和字数 | `pages.dart`、`reading_activity.dart` | 自 0.1.6 起记录可见内容，历史缺失不回填。详见[阅读统计](READING_STATISTICS.md) |
+| 阅读页数和字数 | `pages.dart`、`reading_activity.dart` | 自 0.1.4 起记录可见内容，历史缺失不回填。详见[阅读统计](READING_STATISTICS.md) |
 | 在线文库功能 | [源码边界](SOURCE_BUILD.md) | 发现、账号、站点搜索、下载与在线续读按本地化方向移除。不是待恢复的占位项 |
 
 扫描依据包括固定能力开关、空方法、固定返回值、显式报错和页面调用关系。平台通道未知方法的默认 notImplemented、普通空状态、模拟测试仓库和历史说明未单独作为缺失证据。

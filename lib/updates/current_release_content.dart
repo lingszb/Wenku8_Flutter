@@ -13,11 +13,16 @@ const releaseRightsNotice =
     '小说、封面和插图归各自权利人所有。请仅使用有权访问的内容，遵守来源网站规则，不得绕过访问限制、破解 DRM，或未经许可传播、出售内容。';
 const releaseReadingNotice = '**书籍目录、正文、封面和插图从本地导入文件或已有历史缓存读取。**';
 const releaseMaintenanceNotice = '项目以稳定维护为主，后续非必要不再发版。';
-const _report = '阅读报告支持四款配色与可关闭的自定义签名，统计页和报告共用日期选择。';
+const _startup = '启动时直接进入首页或继续阅读，优化系统启动画面过渡，取消单独的书库等待页。';
+const _import = '优化 TXT 分章、EPUB 写入和批量导入，优先加载当前页插图并预读相邻图片。';
+const _paper = '改善纸页翻动中断和回弹时的闪烁，细化卷曲、阴影与翻页手感。';
+const _shelf = '立体书架增加书脊、封板和页边细节，快速滑动时复用封面，进入阅读后释放缩略图。';
+const _actions = '统一分类新建、封面选择、移除和图片导出操作，删除本机文件需再次确认。';
+const _merge = '书籍配置和批量整理均可按书名正则匹配番外与外传，核对分卷顺序后保存。';
+const _report = '阅读报告合并日期入口，新增热力说明、四种配色和可选签名，支持保存及分享 PNG。';
 const _volume = '新增阅读页数和字数，按前台停留的可见内容统计，历史记录不补算。';
-const _library = '统一书籍移除、封面来源与图片导出操作，书籍配置支持书名正则匹配番外。';
-const _platform = '本项目仅维护 Android 版本。';
-const _changes = [_report, _volume, _library, _platform];
+const _platform = '仅维护 Android 版本。';
+const _changes = [_startup, _import, _paper, _shelf, _actions, _merge, _report, _volume, _platform];
 const _androidInstall = '**Android ARM64**：已安装同签名正式版的用户可直接覆盖更新。';
 const _backup = '升级、整理存储或同步前，请先备份重要书籍和阅读记录。';
 const publicReleaseNotes =
@@ -36,9 +41,14 @@ $releaseReadingNotice
 
 ### 本次更新
 
+- $_startup
+- $_import
+- $_paper
+- $_shelf
+- $_actions
+- $_merge
 - $_report
 - $_volume
-- $_library
 - $_platform
 
 ### 后续维护
