@@ -11,7 +11,7 @@
 | Public source policy | 精确提交的源码清单与敏感内容检查 |
 | Static analysis | `flutter analyze lib test --no-pub --no-fatal-infos` |
 | Flutter tests | `flutter test --no-pub`，包含检索单元回归、搜索框输入/提交/清空 Widget 测试和 fork 更新资产回归 |
-| Android ARM64 debug build | 前两项成功后构建 Debug APK、生成 SHA256、上传 Artifact |
+| Android ARM64 debug build | 前两项成功后构建 Debug APK、校验包名、版本和 Debug 属性，独立签名后提供安装包与校验值 |
 
 测试只覆盖当前已有的回归场景，不代表设备 E2E、性能或全部阅读行为已经自动化。新增公开测试需更新 `.gitignore` 的明确允许项与 `tools/public-source-files.txt`；清单登记的 `test/**/*_test.dart` 仍接受敏感内容检查。
 
@@ -23,11 +23,15 @@
 
 ## 2. 预览 APK 与构建记录
 
-`Android APK build` 在 PR、master push 和手动运行时执行。Artifact 为 `local-reader-arm64-debug-<run_number>`，内含 APK 与校验值，保留 14 天。解压后安装，不能把 Artifact ZIP 当作 APK。
+`Android APK build` 在 PR、master push 和手动运行时执行。Artifact 为 `local-reader-arm64-debug-<run_number>-<run_attempt>`，内含 APK 与校验值，保留 14 天。解压后安装，不能把 Artifact ZIP 当作 APK。
 
-默认预览包名为 `org.mewx.wenku8_flutter.source_preview`。本地 Debug 构建使用本机 Debug 证书，CI Debug 构建使用 Runner 的临时证书。覆盖安装需要匹配包名和签名，并满足 Android 的 `versionCode` 要求。签名冲突时先保留原应用和书库；需要迁移时通过应用备份和导入处理。
+默认预览包名为 `org.mewx.wenku8_flutter.source_preview`。本地 Debug 构建使用本机 Debug 证书，CI 预览包在单独的签名任务中使用固定测试证书，不读取正式密钥。旧临时证书无法覆盖。覆盖安装需要匹配包名和签名，并满足 Android 的 `versionCode` 要求。签名冲突时先保留原应用和书库；需要迁移时通过应用备份和导入处理。
 
-预览包沿用源码版本。每次交付或安装预览 APK 时，在本地验证记录中保留以下信息。CI Artifact 使用对应 Actions run 的源码提交，本机重建使用实际参与构建的提交和工作树状态。
+预览包保留当前源码版本名，构建号为本工作流运行序号 × 100 加重跑次数。请用新运行生成下一版，不要重跑旧序号来覆盖新序号。正式版本名和正式构建号仅在发版时同步推进，独立于预览序列。
+
+首次配置需用已登录仓库管理员账号的 GitHub CLI 和 JDK 17，在 Windows 运行 `powershell -ExecutionPolicy Bypass -File tools/setup_preview_signing.ps1`。脚本只创建测试专用密钥并通过标准输入设置 `ANDROID_DEBUG_KEYSTORE_BASE64`，已有同名 Secret 时拒绝覆盖。私下备份密钥，不要提交或分享。缺少 Secret 时仅检查构建并提示未发布，外部 PR 不签名。不要安装 intermediate-only 中间文件。
+
+每次交付或安装预览 APK 时，在本地验证记录中保留以下信息。CI Artifact 使用对应 Actions run 的源码提交，本机重建使用实际参与构建的提交和工作树状态。
 
 - 完整 Git SHA、构建时工作树是否有未提交改动，以及构建来源（本机或 Actions run 链接）。
 - APK 文件名、SHA-256、构建时间、ABI、构建模式、实际包名、`versionName`、`versionCode` 和签名证书 SHA-256。
@@ -60,6 +64,8 @@ gh workflow run fork-release.yml --repo lingszb/Wenku8_Flutter --ref master
 ### 正式发版
 
 本 fork 的正式版本从 `v0.1.0`（`0.1.0+1`）起算，后续沿用同一版本序列，例如 `v0.1.1`（`0.1.1+2`）。发版 PR 同步更新 `pubspec.yaml`、`lib/updates/app_updates.dart` 的版本常量和 `CHANGELOG.md` 的对应章节。Android `versionCode` 必须高于上一正式版本。普通功能 PR 和预览构建沿用当前源码版本。
+
+本次 v0.1.4 使用限定 #37 合并标题的一次性发布入口。主线合并后复用相同构建和签名任务，自动对比 v0.1.3 证书，核对主线 SHA 后创建标签、发布并回下载校验。其他版本仍按以下流程操作。
 
 1. 发版 PR 通过四项门禁并合入 `master` 后，核对远端主线与待发布提交。手动运行 `Android Release` 生成候选签名 APK，并确认 Actions run 的提交就是待打 Tag 的提交。
 2. 将候选签名产物中的 `signing-certificate-sha256.txt` 与该 fork 上一正式版本的同名文件比较，同时确认该指纹与 `ANDROID_SIGNING_CERT_SHA256` 一致。上一版缺少指纹文件时，用 `apksigner verify --print-certs` 从上一版正式 APK 读取。出现差异或无法核实时暂停发版，先核实证书和候选产物来源。

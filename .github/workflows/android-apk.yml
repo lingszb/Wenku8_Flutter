@@ -142,30 +142,79 @@ jobs:
               }
           }
           GRADLE
-          flutter build apk --debug --target-platform android-arm64 --no-pub
+          # Keep the app version unchanged between releases. Reserve two digits for reruns.
+          test "$GITHUB_RUN_ATTEMPT" -lt 100
+          code=$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          echo "PREVIEW_CODE=$code" >> "$GITHUB_ENV"
+          flutter build apk --debug --target-platform android-arm64 --no-pub --build-number="$code"
 
-      - name: Verify APK output and SHA-256
+      - name: Check preview identity and build number
         shell: bash
         run: |
           set -euo pipefail
           apk=build/app/outputs/flutter-apk/app-debug.apk
-          test -s "$apk"
-          sha256sum "$apk" | tee build/apk-sha256.txt
-          {
-            echo "### Android ARM64 debug APK"
-            echo "Source commit: \`$GITHUB_SHA\`"
-            echo ""
-            echo "APK SHA-256: \`$(cut -d' ' -f1 build/apk-sha256.txt)\`"
-            echo ""
-            echo "This is a debug-signed test APK, not a production release."
-          } >> "$GITHUB_STEP_SUMMARY"
+          tools="$ANDROID_SDK_ROOT/build-tools/36.0.0"
+          version=$(sed -n 's/^version: \([^+]*\)+.*/\1/p' pubspec.yaml)
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/preview-info"
+          grep -F "package: name='org.mewx.wenku8_flutter.source_preview' versionCode='$PREVIEW_CODE' versionName='$version'" "$RUNNER_TEMP/preview-info"
+          grep -F 'application-debuggable' "$RUNNER_TEMP/preview-info"
+          "$tools/apksigner" verify "$apk"
+          mv "$apk" preview-input.bin
 
-      - name: Upload installable APK
+      - name: Stage preview for isolated signing
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/upload-artifact@v4
         with:
-          name: local-reader-arm64-debug-${{ github.run_number }}
-          path: |
-            build/app/outputs/flutter-apk/app-debug.apk
-            build/apk-sha256.txt
-          if-no-files-found: error
+          name: intermediate-only-${{ github.run_id }}-${{ github.run_attempt }}
+          path: preview-input.bin
+          retention-days: 1
+
+  sign-preview:
+    name: Sign preview with dedicated CI key
+    needs: android-arm64-debug
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: intermediate-only-${{ github.run_id }}-${{ github.run_attempt }}
+          path: input
+      - name: Verify and sign preview without checking out source
+        id: sign
+        env:
+          PREVIEW_KEY: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$PREVIEW_KEY" ]]; then
+            echo "::warning::No preview published. Configure ANDROID_DEBUG_KEYSTORE_BASE64 using tools/setup_preview_signing.ps1."
+            echo 'Preview signing key missing. Do not install intermediate artifacts.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          umask 077
+          key="$RUNNER_TEMP/preview.jks"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$PREVIEW_KEY" | base64 -d > "$key"
+          unset PREVIEW_KEY
+          tools="$ANDROID_SDK_ROOT/build-tools/36.0.0"
+          if [[ ! -x "$tools/apksigner" ]]; then
+            "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;36.0.0"
+          fi
+          mkdir signed
+          apk=signed/app-debug.apk
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false --out "$apk" input/preview-input.bin
+          "$tools/apksigner" verify --print-certs "$apk" > signed/certificate.txt
+          keytool -exportcert -keystore "$key" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1 > signed/signing-certificate-sha256.txt
+          grep -F "certificate SHA-256 digest: $(cat signed/signing-certificate-sha256.txt)" signed/certificate.txt
+          (cd signed && sha256sum app-debug.apk > apk-sha256.txt)
+          cat signed/apk-sha256.txt signed/signing-certificate-sha256.txt >> "$GITHUB_STEP_SUMMARY"
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Upload installable preview
+        if: steps.sign.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-reader-arm64-debug-${{ github.run_number }}-${{ github.run_attempt }}
+          path: signed/
           retention-days: 14
+          if-no-files-found: error

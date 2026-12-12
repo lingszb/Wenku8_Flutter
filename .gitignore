@@ -131,6 +131,7 @@ key.properties
 !/tools/prepare_release.py
 !/tools/sign_distribution.py
 !/tools/sign_fork_release.py
+!/tools/setup_preview_signing.ps1
 !/tools/test_prepare_release.py
 !/tools/check_public_source.py
 !/tools/test_public_source_policy.py
