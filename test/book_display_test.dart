@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wenku8_flutter/book_collection_grid.dart';
 import 'package:wenku8_flutter/archive_wave.dart';
+import 'package:wenku8_flutter/archive_shelf_geometry.dart';
 import 'package:wenku8_flutter/book_collection_mode.dart';
 import 'package:wenku8_flutter/book_collection_view_options.dart';
 import 'package:wenku8_flutter/book_grid_density.dart';
@@ -29,6 +30,27 @@ const book = Novel(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('shelf pulls out before lifting and preserves both endpoints', () {
+    for (final width in [320.0, 390.0, 520.0]) {
+      final cover = ArchiveShelfGeometry.coverFor(width);
+      final height = ArchiveShelfGeometry.bodyHeight(cover);
+      final base = ArchiveShelfGeometry.baseY(cover, height);
+      var previous = Offset(0, base);
+      for (var step = 0; step <= 100; step++) {
+        final point = ArchiveShelfGeometry.origin(cover, height, step / 100);
+        expect(point.dx, lessThanOrEqualTo(previous.dx));
+        final lift = base + point.dx * ArchiveShelfGeometry.depthY /
+            ArchiveShelfGeometry.depthX - point.dy;
+        if (step <= 10) expect(lift, closeTo(0, .001));
+        if (step == 100) {
+          expect(lift, closeTo(height * .60, .001));
+          expect(point.dx, closeTo(-cover * .84 * .66, .001));
+        }
+        previous = point;
+      }
+    }
+  });
 
   test('adaptive shelf counts keep legacy custom settings', () {
     final custom = BookShelfPreferences.parseOrDefault({
@@ -89,6 +111,19 @@ void main() {
         ),
       );
       expect(scene.debugPoolCount, lessThan(books.length ~/ 4));
+      final volume = tester.renderObject<ArchiveBoxDepthRender>(
+        find.byElementPredicate(
+          (element) =>
+              element is RenderObjectElement &&
+              element.renderObject is ArchiveBoxDepthRender &&
+              (element.renderObject as ArchiveBoxDepthRender).debugSelected,
+        ),
+      );
+      final builds = volume.debugTopShaderBuildCount;
+      expect(builds, greaterThan(0));
+      position.jumpTo(scene.debugPitch * .25);
+      await tester.pump();
+      expect(volume.debugTopShaderBuildCount, builds);
       position.jumpTo(position.maxScrollExtent);
       await tester.pumpAndSettle();
 

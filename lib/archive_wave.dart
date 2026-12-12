@@ -749,6 +749,13 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   ) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final number = _pose.bookIndex(index) + 1;
+    final binding = book.colors.firstOrNull ??
+        const [
+          Color(0xFF55736C),
+          Color(0xFF905A44),
+          Color(0xFF536687),
+          Color(0xFF987C49),
+        ][book.id % 4];
     void tap() => _tap(index);
     Widget ink(Widget child, {bool spine = false}) => ArchiveShelfInk(
       animation: _entrance,
@@ -763,7 +770,10 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                 ArchiveDesign.milk,
       ink: Theme.of(context).colorScheme.onSurface,
       spine: spine,
-      child: child,
+      child: CustomPaint(
+        foregroundPainter: _BindingFinish(spine, dark, binding),
+        child: child,
+      ),
     );
     return _BookVolume(
       key: ValueKey('archive-slot-$index'),
@@ -1623,10 +1633,15 @@ class ArchiveShelfSceneRender extends RenderBox
       debugFloorShaderBuildCount++;
     }
     for (final i in visible) {
-      final origin =
-          offset +
-          _offset(i) +
-          Offset(0, _WavePose.baseY(_cover, _height) + _height);
+      // Let the contact shadow follow extraction along the shelf plane,
+      // leaving the airborne component to separate the book from its shadow.
+      final volume = _boxes[i] as ArchiveBoxDepthRender;
+      final pull = -volume._origin.dx;
+      final origin = offset + _offset(i) + Offset(
+        -pull,
+        _WavePose.baseY(_cover, _height) + _height -
+            pull * _WavePose.depthY / _WavePose.depthX,
+      );
       canvas.save();
       canvas.translate(origin.dx, origin.dy);
       canvas.drawPath(_floorPath!, _floorPaint!);
@@ -1680,6 +1695,57 @@ class ArchiveShelfSceneRender extends RenderBox
     _clipLayer.layer = null;
     super.dispose();
   }
+}
+
+/// Painted inside each retained face, so scrolling only translates the finish.
+/// The central strip stays clear for vertical titles and small shelf numbers.
+class _BindingFinish extends CustomPainter {
+  const _BindingFinish(this.spine, this.dark, this.tint);
+  final bool spine, dark;
+  final Color tint;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final bounds = Offset.zero & size;
+    final light = Colors.white.withValues(alpha: dark ? .14 : .46);
+    final shade = Colors.black.withValues(alpha: dark ? .38 : .20);
+    final paint = Paint();
+    if (!spine) {
+      // Board hinge, pressed groove and the thin return on the fore edge.
+      final joint = Rect.fromLTWH(0, 0, size.width * .085, size.height);
+      paint.shader = LinearGradient(
+        colors: [shade, light, shade, const Color(0x00000000)],
+        stops: const [0, .28, .46, 1],
+      ).createShader(joint);
+      canvas.drawRect(joint, paint);
+      canvas.drawRect(
+        Rect.fromLTWH(size.width - 1.2, 0, 1.2, size.height),
+        Paint()..color = shade,
+      );
+      return;
+    }
+    final wash = tint.withValues(alpha: dark ? .15 : .11);
+    paint.shader = LinearGradient(
+      colors: [shade, wash, light, wash, wash, shade, light, shade],
+      stops: const [0, .09, .20, .36, .67, .89, .94, 1],
+    ).createShader(bounds);
+    canvas.drawRect(bounds, paint);
+    // Turned cloth at head and tail, with a foil rule below the number.
+    final band = Paint()..color = tint.withValues(alpha: dark ? .72 : .64);
+    final rim = Paint()..color = light;
+    for (final y in [2.0, size.height - 4]) {
+      canvas.drawRect(Rect.fromLTWH(1, y, size.width - 2, 2), band);
+      canvas.drawRect(Rect.fromLTWH(1, y, size.width - 2, .55), rim);
+    }
+    canvas.drawRect(Rect.fromLTWH(2, 25, size.width - 4, .7), band);
+  }
+
+  @override
+  bool shouldRepaint(_BindingFinish oldDelegate) =>
+      oldDelegate.spine != spine ||
+      oldDelegate.dark != dark ||
+      oldDelegate.tint != tint;
 }
 
 class _BookVolume extends MultiChildRenderObjectWidget {
@@ -1772,6 +1838,8 @@ class ArchiveBoxDepthRender extends RenderBox
   @visibleForTesting
   int debugTopShaderBuildCount = 0;
   Path? _capPath;
+  late Path _pageEdges, _boards;
+  late Paint _boardStroke;
   Paint? _capFill, _capStroke;
 
   /// Culling, paint and accessibility reuse one exact pose per wave revision.
@@ -1946,6 +2014,26 @@ class ArchiveBoxDepthRender extends RenderBox
         ..strokeWidth = .4
         ..color = (_dark ? ArchiveDesign.darkMilk : const Color(0xFF9A927F))
             .withValues(alpha: .24);
+      // Project page signatures along the binding, recessed between boards.
+      // Build once per size/theme, never once per animation sample.
+      _pageEdges = Path();
+      _boards = Path();
+      void line(Path path, double fraction, double inset) {
+        final start = front * fraction + depth * inset;
+        final end = front * fraction + depth * (1 - inset);
+        path
+          ..moveTo(start.dx, start.dy)
+          ..lineTo(end.dx, end.dy);
+      }
+      for (final fraction in const [.20, .36, .52, .68, .80]) {
+        line(_pageEdges, fraction, .035);
+      }
+      line(_boards, .055, .01);
+      line(_boards, .945, .01);
+      _boardStroke = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.1
+        ..color = _dark ? const Color(0x99474139) : const Color(0x88887961);
       debugTopShaderBuildCount++;
     }
     final canvas = context.canvas;
@@ -1953,6 +2041,8 @@ class ArchiveBoxDepthRender extends RenderBox
     canvas.save();
     canvas.translate(origin.dx, origin.dy);
     canvas.drawPath(_capPath!, _capFill!);
+    canvas.drawPath(_pageEdges, _capStroke!);
+    canvas.drawPath(_boards, _boardStroke);
     canvas.drawPath(_capPath!, _capStroke!);
     canvas.restore();
     _spineLayer.layer = context.pushTransform(
