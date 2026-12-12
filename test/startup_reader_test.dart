@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:wenku8_flutter/local_platform.dart';
+import 'package:wenku8_flutter/performance_preferences.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -84,6 +86,56 @@ void main() {
   final book = demoNovels.first;
 
   tearDown(() => state.dispose());
+
+  test('旧左侧亮度迁移，左右快捷键与普通视觉偏好独立保存', () async {
+    SharedPreferences.setMockInitialValues({});
+    state = await LibraryState.load();
+    final old = ReaderPreferences.fromJson({'edgeBrightness': true});
+    expect(old.leftEdge, ReaderEdgeAction.brightness);
+    expect(old.rightEdge, ReaderEdgeAction.off);
+    final custom = old.copyWith(leftEdge: ReaderEdgeAction.catalogue,
+      rightEdge: ReaderEdgeAction.night);
+    final restored = ReaderPreferences.fromJson(custom.toJson());
+    expect(restored.leftEdge, ReaderEdgeAction.catalogue);
+    expect(restored.rightEdge, ReaderEdgeAction.night);
+    final prefs = const PerformancePreferences().withMaterial(SurfaceMode.frosted)
+        .withOption(VisualOption.noPress, true);
+    await state.setPerformance(prefs.withEnabled(true));
+    expect(state.performance.blur, isFalse);
+    final records = await SharedPreferences.getInstance();
+    final normal = PerformancePreferences.fromRecords({
+      for (final key in records.getKeys()) key: records.get(key),
+    }).withEnabled(false);
+    expect(normal, prefs);
+    expect(normal.press, isFalse);
+    expect(normal.glass, isFalse);
+    expect(normal.blur, isTrue);
+    expect(normal.withMaterial(SurfaceMode.solid).edgeBlur, isFalse);
+  });
+
+  testWidgets('侧边下滑仅在有效松手时触发一次', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    state = await LibraryState.load();
+    await state.setReaderPreferences(state.readerPreferences.copyWith(
+      leftEdge: ReaderEdgeAction.catalogue), persist: false);
+    final events = <ReaderEdgeAction>[];
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Center(
+      child: SizedBox(width: 20, height: 320, child: ReaderBrightnessGesture(
+        state: state, right: false, onChanged: (_, _) => fail('误调亮度'),
+        onShortcut: events.add,
+      )),
+    ))));
+    final edge = find.byType(ReaderBrightnessGesture);
+    for (final offset in const [Offset(0, 40), Offset(100, 10), Offset(0, -90)]) {
+      await tester.drag(edge, offset);
+    }
+    final gesture = await tester.startGesture(tester.getCenter(edge));
+    await gesture.moveBy(const Offset(0, 110));
+    await gesture.cancel();
+    expect(events, isEmpty);
+    await tester.drag(edge, const Offset(0, 96));
+    expect(events, [ReaderEdgeAction.catalogue]);
+  });
 
   Future<void> open(
     WidgetTester tester, {
@@ -517,6 +569,8 @@ void main() {
         }
         await tester.tap(find.byKey(const ValueKey('reader-operations-entry')));
         await tester.pumpAndSettle();
+        expect(find.byKey(ValueKey('reader-mode-${mode.name}')), findsOneWidget);
+        expect(find.descendant(of: find.byType(ReaderTools), matching: find.text('听书')), findsNothing);
         Navigator.of(
           tester.element(find.byType(ReaderTools)),
         ).pop(const ReaderStartAutoScroll());

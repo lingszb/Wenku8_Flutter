@@ -59,6 +59,11 @@ class GlassAppearance extends InheritedWidget {
   final double blur;
   final double opacity;
 
+  static double dockBlur(BuildContext context) =>
+      PerformanceScope.of(context).frosted
+      ? of(context).blur.clamp(0.0, 12.0)
+      : 0.0;
+
   static GlassAppearance of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<GlassAppearance>() ??
       const GlassAppearance(child: SizedBox.shrink());
@@ -720,13 +725,19 @@ class _LiquidGlassState extends State<LiquidGlass> {
     final tint =
         widget.tintColor ??
         GlassAppearance.tintOf(context, opacity: tintOpacity);
+    final controls = PerformanceScope.of(context);
+    final reduceMotion = media.disableAnimations || !controls.press;
     return AnimatedScale(
-      scale: _pressed && !media.disableAnimations ? .97 : 1,
-      duration: media.disableAnimations || _cancelledPress
+      scale: _pressed && !reduceMotion ? .97 : 1,
+      duration: reduceMotion || _cancelledPress
           ? Duration.zero
           : _pressed
-          ? NovelMotion.contact
-          : NovelMotion.enter,
+          ? (controls.quickPress
+                ? const Duration(milliseconds: 80)
+                : NovelMotion.contact)
+          : (controls.quickPress
+                ? const Duration(milliseconds: 180)
+                : NovelMotion.enter),
       curve: NovelMotion.settle,
       child: NativeBackdrop(
         bypass: widget.transparent,
@@ -1394,14 +1405,20 @@ class _ContentPanelState extends State<ContentPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final controls = PerformanceScope.of(context);
+    final reduceMotion =
+        MediaQuery.disableAnimationsOf(context) || !controls.press;
     return AnimatedScale(
       scale: _pressed && !reduceMotion ? .975 : 1,
       duration: reduceMotion
           ? Duration.zero
           : _pressed
-          ? NovelMotion.contact
-          : NovelMotion.enter,
+          ? (controls.quickPress
+                ? const Duration(milliseconds: 80)
+                : NovelMotion.contact)
+          : (controls.quickPress
+                ? const Duration(milliseconds: 180)
+                : NovelMotion.enter),
       curve: NovelMotion.settle,
       child: Material(
         color: widget.backgroundColor ?? Theme.of(context).colorScheme.surface,
@@ -1462,7 +1479,9 @@ class _JellyTapSurfaceState extends State<JellyTapSurface> {
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final controls = PerformanceScope.of(context);
+    final reduceMotion =
+        MediaQuery.disableAnimationsOf(context) || !controls.press;
     return AnimatedScale(
       scale: _pressed && !reduceMotion ? .985 : 1,
       // A scroll winning the gesture is not a released tap. Do not leave a
@@ -1470,8 +1489,12 @@ class _JellyTapSurfaceState extends State<JellyTapSurface> {
       duration: reduceMotion || _cancelledPress
           ? Duration.zero
           : _pressed
-          ? NovelMotion.contact
-          : NovelMotion.enter,
+          ? (controls.quickPress
+                ? const Duration(milliseconds: 80)
+                : NovelMotion.contact)
+          : (controls.quickPress
+                ? const Duration(milliseconds: 180)
+                : NovelMotion.enter),
       curve: NovelMotion.settle,
       child: Material(
         color: Colors.transparent,
