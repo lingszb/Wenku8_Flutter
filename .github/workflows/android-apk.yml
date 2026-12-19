@@ -156,6 +156,7 @@ jobs:
           tools="$ANDROID_SDK_ROOT/build-tools/36.0.0"
           version=$(sed -n 's/^version: \([^+]*\)+.*/\1/p' pubspec.yaml)
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/preview-info"
+          version=${version/%-beta/B}
           grep -F "package: name='org.mewx.wenku8_flutter.source_preview' versionCode='$PREVIEW_CODE' versionName='$version'" "$RUNNER_TEMP/preview-info"
           grep -F 'application-debuggable' "$RUNNER_TEMP/preview-info"
           "$tools/apksigner" verify "$apk"

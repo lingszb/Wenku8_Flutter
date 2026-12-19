@@ -26,7 +26,7 @@ def main() -> None:
     version = os.environ['RELEASE_VERSION']
     build = os.environ['RELEASE_BUILD']
     certificate = os.environ['ANDROID_SIGNING_CERT_SHA256'].lower()
-    if not re.fullmatch(r'\d+\.\d+\.\d+', version) or not re.fullmatch(r'[1-9]\d*', build):
+    if not re.fullmatch(r'\d+\.\d+\.\d+B?', version) or not re.fullmatch(r'[1-9]\d*', build):
         raise ValueError('Invalid release version')
     if not re.fullmatch(r'[0-9a-f]{64}', certificate):
         raise ValueError('Missing or invalid pinned signing certificate')
