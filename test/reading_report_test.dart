@@ -10,9 +10,84 @@ import 'package:wenku8_flutter/catalog.dart';
 import 'package:wenku8_flutter/library_state.dart';
 import 'package:wenku8_flutter/reading_moment_export.dart';
 import 'package:wenku8_flutter/reading_report_page.dart';
+import 'package:wenku8_flutter/reading_statistics_page.dart';
 import 'package:wenku8_flutter/reading_report_range.dart';
 
 void main() {
+  testWidgets('statistics migrates view choices and restores hidden summary', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'reading_statistics_modules_v1': <String>[],
+    });
+    final state = await LibraryState.load();
+    addTearDown(state.dispose);
+    await state.readingActivity.recordInterval(
+      bookId: 1042,
+      startedAt: DateTime(2026, 1, 9, 12),
+      elapsed: const Duration(minutes: 8),
+    );
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    Future<void> open() async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ReadingStatisticsPage(
+            state: state,
+            repository: const DemoNovelRepository(),
+            now: DateTime(2026, 1, 10),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> tap(String id) async {
+      final target = find.byKey(ValueKey('statistics-$id'));
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await open();
+    expect(find.text('活跃天数'), findsOneWidget);
+    expect(find.text('节律'), findsNothing);
+    await tap('configure');
+    final library = find.byKey(const ValueKey('statistics-module-library'));
+    final untouched = tester.widget(library);
+    await tap('module-summary');
+    expect(tester.widget(library), same(untouched));
+    await tap('module-library');
+    await tap('module-overviewMoments');
+    await tap('module-calendar');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('活跃天数'), findsNothing);
+    expect(find.text('节律'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await open();
+    expect(find.text('活跃天数'), findsNothing);
+    expect(find.text('在视图中开启总览内容'), findsOneWidget);
+    await tester.tap(find.text('节律'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('statistics-section-calendar')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('statistics-section-rhythm')),
+      findsNothing,
+    );
+    await tap('configure');
+    await tap('module-calendar');
+    await tap('module-summary');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('节律'), findsNothing);
+    expect(find.text('活跃天数'), findsOneWidget);
+  });
+
   test('visible pages settle once and merge without double counting', () async {
     final store = ReadingActivityStore();
     final day = DateTime(2026, 4, 12);

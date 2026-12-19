@@ -238,10 +238,14 @@ class ReaderBrightnessGesture extends StatefulWidget {
     super.key,
     required this.state,
     required this.onChanged,
+    required this.right,
+    required this.onShortcut,
     this.onExitSwipe,
   });
   final LibraryState state;
   final void Function(ReaderPreferences value, bool persist) onChanged;
+  final bool right;
+  final ValueChanged<ReaderEdgeAction> onShortcut;
   final VoidCallback? onExitSwipe;
   @override
   State<ReaderBrightnessGesture> createState() =>
@@ -249,6 +253,9 @@ class ReaderBrightnessGesture extends StatefulWidget {
 }
 
 class _ReaderBrightnessGestureState extends State<ReaderBrightnessGesture> {
+  int? _shortcutPointer;
+  Offset? _startPoint;
+  bool _accepted = false;
   double? _base;
   double _delta = 0;
   double _horizontal = 0;
@@ -330,7 +337,46 @@ class _ReaderBrightnessGestureState extends State<ReaderBrightnessGesture> {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: widget.state.readerSettingsChanges,
     builder: (context, _) {
-      final brightness = widget.state.readerPreferences.edgeBrightness;
+      final prefs = widget.state.readerPreferences;
+      final action = widget.right ? prefs.rightEdge : prefs.leftEdge;
+      if (action != ReaderEdgeAction.off &&
+          action != ReaderEdgeAction.brightness) {
+        // Only a real pointer-up commits. A cancelled Flutter drag can also
+        // receive onVerticalDragEnd, so it must never dispatch the command.
+        return Listener(
+          key: ValueKey(
+            'reader-edge-${widget.right ? "right" : "left"}-${action.name}',
+          ),
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (e) {
+            _accepted = false;
+            _startPoint = _shortcutPointer == null ? e.position : null;
+            _shortcutPointer = e.pointer;
+          },
+          onPointerCancel: (_) {
+            _shortcutPointer = null;
+            _startPoint = null;
+          },
+          onPointerUp: (e) {
+            if (e.pointer != _shortcutPointer) return;
+            final start = _startPoint;
+            _shortcutPointer = null;
+            _startPoint = null;
+            if (!_accepted || start == null) return;
+            final delta = e.position - start;
+            if (delta.dy >= 56 && delta.dy > delta.dx.abs() * 1.5) {
+              widget.onShortcut(action);
+            }
+          },
+          child: GestureDetector(
+            excludeFromSemantics: true,
+            behavior: HitTestBehavior.translucent,
+            onVerticalDragStart: (_) => _accepted = true,
+            onVerticalDragCancel: () => _accepted = false,
+          ),
+        );
+      }
+      final brightness = action == ReaderEdgeAction.brightness;
       final exit = widget.onExitSwipe;
       if (!brightness && exit == null) return const SizedBox.shrink();
       return Listener(

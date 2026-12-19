@@ -123,7 +123,9 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reduceMotion =
-        widget.reduceMotion || MediaQuery.disableAnimationsOf(context);
+        widget.reduceMotion ||
+        MediaQuery.disableAnimationsOf(context) ||
+        !PerformanceScope.of(context).dockMotion;
     if (_reduceMotion && _membership.isAnimating) _membership.value = 1;
   }
 
@@ -131,7 +133,9 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
   void didUpdateWidget(GlassDock oldWidget) {
     super.didUpdateWidget(oldWidget);
     _reduceMotion =
-        widget.reduceMotion || MediaQuery.disableAnimationsOf(context);
+        widget.reduceMotion ||
+        MediaQuery.disableAnimationsOf(context) ||
+        !PerformanceScope.of(context).dockMotion;
     final membershipChanged =
         oldWidget.items.length != widget.items.length ||
         oldWidget.items.indexed.any(
@@ -382,6 +386,7 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
                   child: IgnorePointer(
                     child: LiquidGlass(
                       key: const ValueKey('dock-fluid-surface'),
+                      blur: GlassAppearance.dockBlur(context),
                       radius: height / 2,
                       thickness: 16 + pressure * 2,
                       activation: pressure,

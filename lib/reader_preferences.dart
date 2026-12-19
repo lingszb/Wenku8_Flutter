@@ -1,5 +1,7 @@
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
+
 import 'archive_design.dart';
 import 'personal_images.dart' show validBackgroundId;
 
@@ -46,6 +48,17 @@ bool readerLayoutIsPaginated(String layout) => layout
               .split(':')
               .any((part) => part == 'paged' || part == 'vertical'),
     );
+
+enum ReaderEdgeAction {
+  off('关闭'),
+  brightness('调节亮度'),
+  catalogue('打开目录'),
+  bookmarks('打开书签'),
+  night('切换日夜');
+
+  const ReaderEdgeAction(this.label);
+  final String label;
+}
 
 enum ReaderTapLayout {
   standard('常规'),
@@ -122,7 +135,8 @@ class ReaderPreferences {
     this.mode = ReaderMode.scroll,
     this.verticalLatinOrientation = ReaderVerticalLatinOrientation.rotated,
     this.tapLayout = ReaderTapLayout.standard,
-    this.edgeBrightness = false,
+    this.leftEdge = ReaderEdgeAction.off,
+    this.rightEdge = ReaderEdgeAction.off,
     this.pageEffect = ReaderPageEffect.staggered,
     this.pageSpeed = ReaderPageSpeed.normal,
     this.hideSystemStatus = false,
@@ -155,7 +169,7 @@ class ReaderPreferences {
   final ReaderMode mode;
   final ReaderVerticalLatinOrientation verticalLatinOrientation;
   final ReaderTapLayout tapLayout;
-  final bool edgeBrightness;
+  final ReaderEdgeAction leftEdge, rightEdge;
   final ReaderPageEffect pageEffect;
   final ReaderPageSpeed pageSpeed;
   final bool hideSystemStatus;
@@ -241,7 +255,9 @@ class ReaderPreferences {
     'mode': mode.name,
     'verticalLatinOrientation': verticalLatinOrientation.name,
     'tapLayout': tapLayout.name,
-    'edgeBrightness': edgeBrightness,
+    'edgeBrightness': leftEdge == ReaderEdgeAction.brightness,
+    'leftEdge': leftEdge.name,
+    'rightEdge': rightEdge.name,
     'pageEffect': pageEffect.name,
     'pageSpeed': pageSpeed.name,
     'hideSystemStatus': hideSystemStatus,
@@ -339,7 +355,11 @@ class ReaderPreferences {
         json['verticalLatinOrientation'] ?? 'rotated',
       ),
       tapLayout: ReaderTapLayout.values.byName(json['tapLayout'] ?? 'standard'),
-      edgeBrightness: json['edgeBrightness'] == true,
+      leftEdge: ReaderEdgeAction.values.byName(
+        json['leftEdge'] ??
+            (json['edgeBrightness'] == true ? 'brightness' : 'off'),
+      ),
+      rightEdge: ReaderEdgeAction.values.byName(json['rightEdge'] ?? 'off'),
       hideSystemStatus: json['hideSystemStatus'] == true,
       showStatusInfo: json['showStatusInfo'] != false,
       showFooterVolume: json['showFooterVolume'] != false,
@@ -381,7 +401,8 @@ class ReaderPreferences {
     ReaderMode? mode,
     ReaderVerticalLatinOrientation? verticalLatinOrientation,
     ReaderTapLayout? tapLayout,
-    bool? edgeBrightness,
+    ReaderEdgeAction? leftEdge,
+    ReaderEdgeAction? rightEdge,
     ReaderPageEffect? pageEffect,
     ReaderPageSpeed? pageSpeed,
     bool? hideSystemStatus,
@@ -421,7 +442,8 @@ class ReaderPreferences {
     verticalLatinOrientation:
         verticalLatinOrientation ?? this.verticalLatinOrientation,
     tapLayout: tapLayout ?? this.tapLayout,
-    edgeBrightness: edgeBrightness ?? this.edgeBrightness,
+    leftEdge: leftEdge ?? this.leftEdge,
+    rightEdge: rightEdge ?? this.rightEdge,
     pageEffect: pageEffect ?? this.pageEffect,
     pageSpeed: pageSpeed ?? this.pageSpeed,
     hideSystemStatus: hideSystemStatus ?? this.hideSystemStatus,
@@ -472,7 +494,8 @@ class ReaderPreferences {
     brightness: brightness,
     autoScrollSpeed: autoScrollSpeed,
     tapLayout: tapLayout,
-    edgeBrightness: edgeBrightness,
+    leftEdge: leftEdge,
+    rightEdge: rightEdge,
     pageEffect: pageEffect,
     pageSpeed: pageSpeed,
     hideSystemStatus: hideSystemStatus,

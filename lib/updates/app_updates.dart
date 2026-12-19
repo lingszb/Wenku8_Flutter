@@ -15,8 +15,8 @@ const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
   defaultValue: 'lingszb/Wenku8_Flutter',
 );
-const currentAppVersion = '0.1.4';
-const currentAppBuild = 8;
+const currentAppVersion = '0.1.5B';
+const currentAppBuild = 9;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(this.major, this.minor, this.patch, [this.build = 0]);
@@ -57,7 +57,9 @@ class InstalledApp {
   final int build;
   final List<String> abis;
   ReleaseVersion? get releaseVersion {
-    final parsed = ReleaseVersion.parse(version);
+    final parsed = ReleaseVersion.parse(
+      version.endsWith('B') ? version.substring(0, version.length - 1) : version,
+    );
     return parsed == null
         ? null
         : ReleaseVersion(parsed.major, parsed.minor, parsed.patch, build);
@@ -163,7 +165,9 @@ class AppRelease {
         .compareTo(
           ReleaseVersion(installed.major, installed.minor, installed.patch),
         );
-    return semantic > 0 || (semantic == 0 && version.build > installed.build);
+    return semantic > 0 ||
+        (semantic == 0 &&
+            (app.version.endsWith('B') || version.build > installed.build));
   }
 
   UpdateAsset? assetFor(List<String> abis) {

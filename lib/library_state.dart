@@ -556,6 +556,7 @@ class LibraryState extends ChangeNotifier {
     _performance = PerformancePreferences.fromRecords({
       for (final key in [
         PerformancePreferences.modeKey,
+        ...VisualOption.values.map((option) => option.key),
         ...PerformanceEffect.values.map((effect) => effect.preferenceKey),
       ])
         key: _prefs.get(key),

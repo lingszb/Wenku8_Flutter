@@ -73,6 +73,7 @@ final backupPreferenceKeys = <String>{
   'localTxtEncoding',
   LocalImportOptions.preferenceKey,
   PerformancePreferences.modeKey,
+  ...VisualOption.values.map((option) => option.key),
   ...PerformanceEffect.values.map((effect) => effect.preferenceKey),
 };
 const _listKeys = {
@@ -315,6 +316,7 @@ Map<String, Object> _validateRecords(Map<String, dynamic> input) {
         'glassOpacity' => _number(value, 0, 1),
         _ =>
           (key == PerformancePreferences.modeKey ||
+                  VisualOption.values.any((option) => option.key == key) ||
                   PerformanceEffect.values.any(
                     (e) => e.preferenceKey == key,
                   )) &&

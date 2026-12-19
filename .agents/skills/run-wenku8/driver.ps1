@@ -3,7 +3,7 @@
 # 不包含点击、滑动等设备功能测试。
 #
 # 参数：
-#   -NoBuild     跳过 Flutter 构建，复用 build/app/outputs/flutter-apk/app-debug.apk
+#   -NoBuild     跳过 Flutter 构建，复用 build/app/outputs/flutter-apk/app-release.apk
 #   -Emulator    目标 AVD id（默认 Wenku8_API_36；已在线设备优先）
 #   -SkipHead    不输出 HEAD（用于纯文档场景，一般不需要）
 
@@ -16,7 +16,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 # 说明：$PSScriptRoot = <repo>/.agents/skills/run-wenku8，上溯三层回到 <repo>
-$apk  = Join-Path $repo 'build/app/outputs/flutter-apk/app-debug.apk'
+$apk  = Join-Path $repo 'build/app/outputs/flutter-apk/app-release.apk'
 $shotDir = Join-Path $repo '.tmp/verification/run-wenku8'
 
 function Get-AdbSerial([string]$fallback) {
@@ -44,7 +44,7 @@ if (-not $SkipHead) {
     Write-Host "repo : $repo"
     Write-Host "HEAD : $(& git rev-parse HEAD)"
     Write-Host "status: $((& git status --short) -join ' | ')"
-    Write-Host "请核对已与 origin/master 同步；APK 属 Debug 非正式签名，安装前确认包名与签名。"
+    Write-Host "请核对已与 origin/master 同步；本地测试使用 Release 预览包，安装前确认包名与签名。"
     Pop-Location
 }
 
@@ -71,9 +71,9 @@ Wait-Boot $serial
 if (-not $NoBuild) {
     $abi = (& adb -s $serial shell getprop ro.product.cpu.abi 2>$null | Out-String).Trim()
     $target = if ($abi -match 'arm64') { 'android-arm64' } else { 'android-x64' }
-    Write-Host "构建 x64 debug APK（target=$target）..."
+    Write-Host "构建 Release 预览 APK（target=$target）..."
     Push-Location $repo
-    & flutter build apk --debug --target-platform $target --no-pub
+    & flutter build apk --release --target-platform $target --no-pub
     if ($LASTEXITCODE -ne 0) { Pop-Location; throw 'flutter build apk 失败' }
     Pop-Location
 } else {

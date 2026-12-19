@@ -19,7 +19,6 @@ import 'font_settings_page.dart';
 import 'glass_choices.dart';
 import 'setting_menu.dart';
 import 'book_documents.dart';
-import 'local_books.dart' show isLocalBook;
 import 'reader_languages.dart';
 import 'bookmark_categories.dart';
 import 'feature_pages.dart' show confirmNovelAction;
@@ -62,10 +61,6 @@ class ReaderOpenIllustrations extends ReaderToolAction {
 
 class ReaderOpenHandoff extends ReaderToolAction {
   const ReaderOpenHandoff();
-}
-
-class ReaderOpenListening extends ReaderToolAction {
-  const ReaderOpenListening();
 }
 
 /// The chapter drawer owns scrubbing and text navigation; settings only owns
@@ -1264,7 +1259,7 @@ class _ReaderToolsState extends State<ReaderTools>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (category == 'turn')
-              ReaderChoicePicker<ReaderMode>(
+              _OperationChoices<ReaderMode>(
                 name: 'reader-mode',
                 label: '阅读方式',
                 value: _readerPreferences.mode,
@@ -1284,7 +1279,7 @@ class _ReaderToolsState extends State<ReaderTools>
                       '文字由上往下，列由右往左；向右滑动翻到下一页。',
                       style: TextStyle(fontSize: 12, height: 1.6),
                     ),
-                    ReaderChoicePicker<ReaderVerticalLatinOrientation>(
+                    _OperationChoices<ReaderVerticalLatinOrientation>(
                       name: 'reader-vertical-latin-orientation',
                       label: '英数方向',
                       value: _readerPreferences.verticalLatinOrientation,
@@ -1305,7 +1300,7 @@ class _ReaderToolsState extends State<ReaderTools>
             if (category == 'turn')
               AnimatedOptionSection(
                 expanded: _readerPreferences.mode.paginated,
-                child: ReaderChoicePicker<ReaderPageEffect>(
+                child: _OperationChoices<ReaderPageEffect>(
                   name: 'reader-page-effect',
                   label: '翻页效果',
                   value: _readerPreferences.pageEffect,
@@ -1323,7 +1318,7 @@ class _ReaderToolsState extends State<ReaderTools>
                 expanded:
                     _readerPreferences.mode.paginated &&
                     _readerPreferences.pageEffect != ReaderPageEffect.none,
-                child: ReaderChoicePicker<ReaderPageSpeed>(
+                child: _OperationChoices<ReaderPageSpeed>(
                   name: 'reader-page-speed',
                   label: '翻页速度',
                   value: _readerPreferences.pageSpeed,
@@ -1800,23 +1795,47 @@ class _ReaderToolsState extends State<ReaderTools>
     ],
   );
 
+  Widget _edgeMenu(BuildContext context, {required bool right}) {
+    final prefs = _readerPreferences;
+    final current = right ? prefs.rightEdge : prefs.leftEdge;
+    return PopupMenuButton<ReaderEdgeAction>(
+      key: ValueKey(right ? 'reader-right-shortcut' : 'reader-left-shortcut'),
+      tooltip: right ? '设置右侧手势' : '设置左侧手势',
+      initialValue: current,
+      onSelected: (choice) => _preferences(
+        right
+            ? _readerPreferences.copyWith(rightEdge: choice)
+            : _readerPreferences.copyWith(leftEdge: choice),
+      ),
+      itemBuilder: (_) => [
+        for (final action in ReaderEdgeAction.values)
+          CheckedPopupMenuItem(
+            value: action,
+            checked: action == current,
+            child: AppText(action.label),
+          ),
+      ],
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 52),
+        child: Row(
+          children: [
+            Expanded(child: AppText(right ? '右侧滑动' : '左侧滑动')),
+            Flexible(
+              child: AppText(
+                current.label,
+                style: TextStyle(color: Theme.of(context).colorScheme.primary),
+              ),
+            ),
+            const Icon(Icons.unfold_more_rounded, size: 20),
+          ],
+        ),
+      ),
+    );
+  }
+
   List<Widget> _behaviorItems(BuildContext context, String category) {
     final prefs = _readerPreferences;
     return [
-      if (category == 'turn' &&
-          isLocalBook(widget.novel.id) &&
-          widget.listeningBuilder != null)
-        GlassTextButton(
-          key: const ValueKey('reader-local-listening'),
-          onPressed: () => Navigator.pop(context, const ReaderOpenListening()),
-          child: const Row(
-            children: [
-              ArchiveIcon(CupertinoIcons.headphones, size: 20),
-              SizedBox(width: 12),
-              AppText('听书'),
-            ],
-          ),
-        ),
       if (category == 'turn' && widget.canHandoff)
         GlassTextButton(
           key: const ValueKey('reader-handoff-entry'),
@@ -2049,6 +2068,7 @@ class _ReaderToolsState extends State<ReaderTools>
             '只控制打开章节时的额外入场；跨章仍沿用翻页效果。',
             style: TextStyle(fontSize: 12, height: 1.6),
           ),
+          const _OperationHeading('手动翻页', Icons.touch_app_outlined),
           _switch(
             context,
             '分区点按翻页',
@@ -2056,7 +2076,9 @@ class _ReaderToolsState extends State<ReaderTools>
             (v) => _preferences(prefs.copyWith(tapPaging: v)),
           ),
           AppText(
-            prefs.tapPaging && prefs.tapBothSidesNext
+            !prefs.tapPaging
+                ? '点按正文显示控件，滑动方式保持不变。'
+                : prefs.tapBothSidesNext
                 ? '左右两侧前进，中间显示控件；滑动翻页不变。'
                 : '常规布局点按中间显示控件；竖排左右翻页方向相反。',
             style: const TextStyle(fontSize: 12, height: 1.6),
@@ -2078,25 +2100,16 @@ class _ReaderToolsState extends State<ReaderTools>
           ),
           AnimatedOptionSection(
             expanded: prefs.tapPaging && !prefs.tapBothSidesNext,
-            child: Wrap(
-              spacing: 8,
-              children: [
+            child: _OperationChoices<ReaderTapLayout>(
+              name: 'reader-tap-layout',
+              label: '点按区域',
+              value: prefs.tapLayout,
+              options: {
                 for (final layout in ReaderTapLayout.values)
-                  Semantics(
-                    selected: prefs.tapLayout == layout,
-                    child: GlassTextButton(
-                      key: ValueKey('reader-tap-layout-${layout.name}'),
-                      compact: true,
-                      selected: prefs.tapLayout == layout,
-                      onPressed: () =>
-                          _preferences(prefs.copyWith(tapLayout: layout)),
-                      child: AppText(
-                        layout.label,
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                  ),
-              ],
+                  layout: layout.label,
+              },
+              onChanged: (layout) =>
+                  _preferences(prefs.copyWith(tapLayout: layout)),
             ),
           ),
           AnimatedOptionSection(
@@ -2116,7 +2129,16 @@ class _ReaderToolsState extends State<ReaderTools>
               prefs.volumePaging,
               (v) => _preferences(prefs.copyWith(volumePaging: v)),
             ),
-          const Divider(height: 24),
+          if (LocalPlatform.readerAppearance) ...[
+            const _OperationHeading('边缘快捷方式', Icons.swipe_vertical_rounded),
+            _edgeMenu(context, right: false),
+            _edgeMenu(context, right: true),
+            const AppText(
+              '从屏幕两侧中段起手。亮度可上下滑动，其他操作下滑后松手触发。关闭后可正常滚动。',
+              style: TextStyle(fontSize: 12, height: 1.6),
+            ),
+          ],
+          const _OperationHeading('自动阅读', Icons.play_circle_outline_rounded),
           ReaderValueSlider(
             sliderKey: const ValueKey('reader-auto-scroll-speed'),
             label: prefs.mode.paginated ? '自动翻页间隔' : '自动滚动速度',
@@ -2134,12 +2156,14 @@ class _ReaderToolsState extends State<ReaderTools>
               ),
             ),
           ),
-          GlassTextButton(
+          FilledButton.icon(
             key: const ValueKey('reader-auto-scroll-start'),
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+            icon: const Icon(Icons.play_arrow_rounded),
             onPressed: widget.position == null
                 ? null
                 : () => Navigator.pop(context, const ReaderStartAutoScroll()),
-            child: AppText(prefs.mode.paginated ? '开始自动翻页' : '开始自动滚动'),
+            label: AppText(prefs.mode.paginated ? '开始自动翻页' : '开始自动滚动'),
           ),
           const AppText(
             '点按正文、手动滑动或切到后台即可暂停。',
@@ -2148,13 +2172,6 @@ class _ReaderToolsState extends State<ReaderTools>
           const Divider(height: 24),
         ],
         if (category == 'screen') ...[
-          if (LocalPlatform.readerAppearance)
-            _switch(
-              context,
-              '左边缘滑动调亮度',
-              prefs.edgeBrightness,
-              (v) => _preferences(prefs.copyWith(edgeBrightness: v)),
-            ),
           if (LocalPlatform.readerAppearance)
             _switch(
               context,
@@ -2223,6 +2240,130 @@ class _CategoryRevealClipper extends CustomClipper<Path> {
   @override
   bool shouldReclip(_CategoryRevealClipper old) =>
       origin != old.origin || progress != old.progress;
+}
+
+class _OperationHeading extends StatelessWidget {
+  const _OperationHeading(this.title, this.icon);
+  final String title;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 22, bottom: 8),
+    child: Semantics(
+      header: true,
+      child: Row(
+        children: [
+          Icon(icon, size: 19, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: AppText(
+              title,
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _OperationChoices<T extends Enum> extends StatelessWidget {
+  const _OperationChoices({
+    required this.name,
+    required this.label,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+  final String name, label;
+  final T value;
+  final Map<T, String> options;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 14, bottom: 8),
+          child: Semantics(
+            header: true,
+            child: AppText(
+              label,
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+          ),
+        ),
+        LayoutBuilder(
+          builder: (context, box) {
+            final minimum = MediaQuery.textScalerOf(context).scale(13) * 4 + 38;
+            final columns = ((box.maxWidth + 6) / (minimum + 6)).floor().clamp(
+              1,
+              math.min(3, options.length),
+            );
+            final width = (box.maxWidth - (columns - 1) * 6) / columns;
+            return Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final entry in options.entries)
+                  SizedBox(
+                    width: width,
+                    child: Semantics(
+                      selected: entry.key == value,
+                      inMutuallyExclusiveGroup: true,
+                      child: TextButton(
+                        key: ValueKey('$name-${entry.key.name}'),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 48),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 8,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          backgroundColor: entry.key == value
+                              ? colors.primaryContainer
+                              : colors.surfaceContainerHigh,
+                          foregroundColor: entry.key == value
+                              ? colors.onPrimaryContainer
+                              : colors.onSurface,
+                        ),
+                        onPressed: () {
+                          if (entry.key == value) return;
+                          AppHaptics.play(context, HapticCue.selection);
+                          onChanged(entry.key);
+                        },
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            if (entry.key == value) ...[
+                              const Icon(Icons.check_rounded, size: 16),
+                              const SizedBox(width: 3),
+                            ],
+                            Flexible(
+                              child: AppText(
+                                entry.value,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
 }
 
 class ReaderChoicePicker<T extends Enum> extends StatelessWidget {

@@ -25,7 +25,7 @@ description: 排查或修改本仓库 Flutter/Android 工具链、Gradle/NDK/CMa
 flutter analyze lib test --no-pub --no-fatal-infos
 flutter test --no-pub
 # 按目标选择 android-arm64 或 android-x64
-flutter build apk --debug --target-platform android-arm64 --no-pub
+flutter build apk --release --target-platform android-x64 --no-pub
 ```
 
 ## 交付与验证

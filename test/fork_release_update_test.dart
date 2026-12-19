@@ -6,8 +6,9 @@ import 'package:wenku8_flutter/updates/app_updates.dart';
 void main() {
   test('installed version and highlights match the latest changelog', () {
     final pubspec = File('pubspec.yaml').readAsStringSync();
-    expect(pubspec.split('\n'), contains('version: $currentAppVersion+$currentAppBuild'));
-    final latest = File('CHANGELOG.md').readAsStringSync().split('\n## ')[1];
+    final version = currentAppVersion.replaceFirst(RegExp(r'B$'), '-beta');
+    expect(pubspec.split(RegExp(r'\r?\n')), contains('version: $version+$currentAppBuild'));
+    final latest = File('CHANGELOG.md').readAsStringSync().replaceAll('\r\n', '\n').split('\n## ')[1];
     expect(latest.split('\n').first.split(' ').first, currentAppVersion);
     final notes = currentReleaseNotes
         .split('### 本次更新\n').last
@@ -29,6 +30,21 @@ void main() {
       },
     ],
   };
+
+  test('beta installs accept the corresponding stable release only', () {
+    const installed = InstalledApp(version: '0.5.7B', build: 9, abis: []);
+    AppRelease? parse(String tag) => AppRelease.fromGithub({
+      ...release(),
+      'tag_name': tag,
+    }, updateRepository);
+    expect(parse('v0.5.7')!.isNewerThan(installed), isTrue);
+    expect(parse('v0.5.6')!.isNewerThan(installed), isFalse);
+    expect(parse('v0.5.7B'), isNull);
+    expect(
+      AppRelease.fromGithub({...release(), 'prerelease': true}, updateRepository),
+      isNull,
+    );
+  });
 
   test('fork release naming is recognized for ARM64 updates', () {
     final parsed = AppRelease.fromGithub(release(), updateRepository)!;

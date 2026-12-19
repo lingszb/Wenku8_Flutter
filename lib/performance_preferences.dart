@@ -16,18 +16,76 @@ enum PerformanceEffect {
   final String preferenceKey, label, description;
 }
 
+enum SurfaceMode {
+  liquid('液态玻璃'),
+  frosted('高斯磨砂'),
+  solid('实色');
+
+  const SurfaceMode(this.label);
+  final String label;
+}
+
+enum VisualOption {
+  frost,
+  opaque,
+  noEdgeBlur,
+  noPress,
+  quickPress,
+  noDockMotion,
+  noFlight,
+  noIcons;
+
+  String get key => 'visualOption_$name';
+}
+
 /// The lightweight preset is separate from the normal appearance preferences.
 /// Switching it off restores those preferences without rewriting them.
 @immutable
 class PerformancePreferences {
-  const PerformancePreferences({this.enabled = false, this.effects = const {}});
+  const PerformancePreferences({
+    this.enabled = false,
+    this.effects = const {},
+    this.options = const {},
+  });
   static const modeKey = 'lowPerformanceMode';
   final bool enabled;
+  final Set<VisualOption> options;
+  SurfaceMode get material => options.contains(VisualOption.opaque)
+      ? SurfaceMode.solid
+      : options.contains(VisualOption.frost)
+      ? SurfaceMode.frosted
+      : SurfaceMode.liquid;
+  bool get frosted => !enabled && material == SurfaceMode.frosted;
+  bool get press => enabled || !options.contains(VisualOption.noPress);
+  bool get quickPress => !enabled && options.contains(VisualOption.quickPress);
+  bool get dockMotion =>
+      enabled || !options.contains(VisualOption.noDockMotion);
+  bool get flight =>
+      motion && (enabled || !options.contains(VisualOption.noFlight));
+
+  PerformancePreferences withOption(VisualOption option, bool value) =>
+      PerformancePreferences(
+        enabled: enabled,
+        effects: effects,
+        options: Set.unmodifiable({
+          ...options.where((item) => item != option),
+          if (value) option,
+        }),
+      );
+
+  PerformancePreferences withMaterial(SurfaceMode mode) => withOption(
+    VisualOption.frost,
+    mode == SurfaceMode.frosted,
+  ).withOption(VisualOption.opaque, mode == SurfaceMode.solid);
   final Set<PerformanceEffect> effects;
 
   factory PerformancePreferences.fromRecords(Map<String, Object?> records) =>
       PerformancePreferences(
         enabled: records[modeKey] == true,
+        options: Set.unmodifiable({
+          for (final option in VisualOption.values)
+            if (records[option.key] == true) option,
+        }),
         effects: Set.unmodifiable({
           for (final effect in PerformanceEffect.values)
             if (records[effect.preferenceKey] == true) effect,
@@ -35,20 +93,31 @@ class PerformancePreferences {
       );
 
   bool allows(PerformanceEffect effect) => !enabled || effects.contains(effect);
-  bool get glass => allows(PerformanceEffect.glass);
-  bool get blur => allows(PerformanceEffect.blur);
-  bool get edgeBlur => allows(PerformanceEffect.edgeBlur);
+  bool get glass => enabled
+      ? allows(PerformanceEffect.glass)
+      : material == SurfaceMode.liquid;
+  bool get blur =>
+      enabled ? allows(PerformanceEffect.blur) : material != SurfaceMode.solid;
+  bool get edgeBlur => enabled
+      ? allows(PerformanceEffect.edgeBlur)
+      : blur && !options.contains(VisualOption.noEdgeBlur);
   bool get motion => allows(PerformanceEffect.motion);
-  bool get animatedIcons => allows(PerformanceEffect.animatedIcons);
+  bool get animatedIcons => enabled
+      ? allows(PerformanceEffect.animatedIcons)
+      : !options.contains(VisualOption.noIcons);
   bool get shelf3d => allows(PerformanceEffect.shelf3d);
   bool get needsRuntimeEffects => glass || edgeBlur;
 
-  PerformancePreferences withEnabled(bool value) =>
-      PerformancePreferences(enabled: value, effects: effects);
+  PerformancePreferences withEnabled(bool value) => PerformancePreferences(
+    enabled: value,
+    effects: effects,
+    options: options,
+  );
 
   PerformancePreferences withEffect(PerformanceEffect effect, bool value) =>
       PerformancePreferences(
         enabled: enabled,
+        options: options,
         effects: Set.unmodifiable({
           ...effects.where((item) => item != effect),
           if (value) effect,
@@ -57,6 +126,8 @@ class PerformancePreferences {
 
   Map<String, bool> toRecords() => {
     modeKey: enabled,
+    for (final option in VisualOption.values)
+      option.key: options.contains(option),
     for (final effect in PerformanceEffect.values)
       effect.preferenceKey: effects.contains(effect),
   };
@@ -65,10 +136,16 @@ class PerformancePreferences {
   bool operator ==(Object other) =>
       other is PerformancePreferences &&
       other.enabled == enabled &&
+      other.options.length == options.length &&
+      other.options.containsAll(options) &&
       other.effects.length == effects.length &&
       other.effects.containsAll(effects);
   @override
-  int get hashCode => Object.hash(enabled, Object.hashAllUnordered(effects));
+  int get hashCode => Object.hash(
+    enabled,
+    Object.hashAllUnordered(options),
+    Object.hashAllUnordered(effects),
+  );
 }
 
 class PerformanceScope extends InheritedWidget {
