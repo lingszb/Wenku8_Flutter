@@ -13,12 +13,11 @@ const releaseRightsNotice =
     '小说、封面和插图归各自权利人所有。请仅使用有权访问的内容，遵守来源网站规则，不得绕过访问限制、破解 DRM，或未经许可传播、出售内容。';
 const releaseReadingNotice = '**书籍目录、正文、封面和插图从本地导入文件或已有历史缓存读取。**';
 const releaseMaintenanceNotice = '项目以稳定维护为主，后续非必要不再发版。';
-const _beta = '本次为 Android ARM64 测试版，升级前请备份书库和阅读记录。';
 const _gesture = '阅读器左右边缘可分别设置亮度、目录、书签或日夜切换。';
 const _panel = '重新整理阅读操作面板，听书入口移至顶部耳机按钮。';
 const _material = '新增磨砂、实色材质，支持分别调整按压缩放、导航动效和滚动边缘模糊等效果。';
 const _stats = '统计视图按分类设置，可独立开关总览摘要和阅读纪念，修复切换单项时其余开关闪烁。';
-const _changes = [_beta, _gesture, _panel, _material, _stats];
+const _changes = [_gesture, _panel, _material, _stats];
 const _androidInstall = '**Android ARM64**：已安装同签名正式版的用户可直接覆盖更新。';
 const _backup = '升级、整理存储或同步前，请先备份重要书籍和阅读记录。';
 const publicReleaseNotes =
@@ -37,7 +36,6 @@ $releaseReadingNotice
 
 ### 本次更新
 
-- $_beta
 - $_gesture
 - $_panel
 - $_material
