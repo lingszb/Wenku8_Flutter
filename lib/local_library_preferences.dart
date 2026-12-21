@@ -117,6 +117,8 @@ class LocalLibraryPreferences extends ChangeNotifier {
   LocalLibrarySort sort = LocalLibrarySort.recentAdded;
   String selected = all;
   String readingFilter = 'all';
+  String contentFilter = 'all';
+  static const contentFilters = {'all', 'comic', 'novel'};
   String shelfSelected = all;
   final Map<String, Map<String, dynamic>> _groups = {};
   final Map<int, Map<String, dynamic>> _assignments = {};
@@ -301,6 +303,9 @@ class LocalLibraryPreferences extends ChangeNotifier {
     readingFilter =
         ['unread', 'reading', 'finished'].contains(raw['readingFilter'])
         ? raw['readingFilter'] as String
+        : 'all';
+    contentFilter = contentFilters.contains(raw['contentFilter'])
+        ? raw['contentFilter'] as String
         : 'all';
     _accept(raw['organization']);
     selected = raw['selected'] is String ? raw['selected'] : all;
@@ -515,6 +520,7 @@ class LocalLibraryPreferences extends ChangeNotifier {
     'shelfContent': (content ?? shelfContent).toJson(),
     'sort': sort.name,
     'readingFilter': readingFilter,
+    'contentFilter': contentFilter,
     'selected': selected,
     'shelfSelected': shelfSelected,
     'organization': assignments == null
@@ -648,6 +654,14 @@ class LocalLibraryPreferences extends ChangeNotifier {
       throw const FormatException('阅读状态无效');
     }
     readingFilter = value;
+    return _save();
+  }
+
+  Future<void> setContentFilter(String value) {
+    if (!contentFilters.contains(value)) {
+      throw const FormatException('内容类型筛选无效');
+    }
+    contentFilter = value;
     return _save();
   }
 

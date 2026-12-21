@@ -584,6 +584,14 @@ void main() {
     expect(find.text('插画 · 插画师'), findsOneWidget);
     expect(find.text('测试出版社 · 2024-05-06'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    // Let the detail page's lazy comic detection finish reading chapters
+    // before the store directory is removed.
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump();
+    }
     await tester.pumpWidget(const SizedBox());
   });
 }

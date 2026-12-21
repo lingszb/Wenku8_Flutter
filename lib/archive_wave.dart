@@ -38,10 +38,15 @@ class ArchiveFileCarousel extends StatefulWidget {
     this.initialIndex = 0,
     this.showProgressBar = true,
     this.seriesLabel,
+    this.badgeBuilder,
   });
   final List<Novel> books;
   final bool showProgressBar;
   final String? Function(Novel)? seriesLabel;
+
+  /// Optional independent badge (for example the comic marker) shown beside
+  /// the source badge. It never replaces or derives from the source label.
+  final Widget? Function(Novel)? badgeBuilder;
   final void Function(Novel book, Object heroTag) onOpen;
   final bool reduceMotion;
   final bool animateEntrance;
@@ -245,6 +250,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
           books: widget.books,
           onOpen: widget.onOpen,
           sourceLabel: widget.sourceLabel,
+          badgeBuilder: widget.badgeBuilder,
           repeatFill: widget.repeatFill,
           showChrome: widget.showChrome,
           initialIndex: widget.initialIndex,
@@ -854,6 +860,11 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                             'NO.${number.toString().padLeft(3, '0')}',
                           ),
                         ),
+                        if (widget.badgeBuilder?.call(book) case final badge?)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: badge,
+                          ),
                         if (widget.sourceLabel?.call(book) case final label?)
                           BookSourceBadge(label),
                       ],
@@ -894,6 +905,7 @@ class _FlatArchiveCarousel extends StatefulWidget {
     required this.books,
     required this.onOpen,
     this.sourceLabel,
+    this.badgeBuilder,
     required this.repeatFill,
     required this.showChrome,
     required this.initialIndex,
@@ -901,6 +913,7 @@ class _FlatArchiveCarousel extends StatefulWidget {
   final List<Novel> books;
   final void Function(Novel book, Object heroTag) onOpen;
   final String? Function(Novel)? sourceLabel;
+  final Widget? Function(Novel)? badgeBuilder;
   final bool repeatFill;
   final bool showChrome;
   final int initialIndex;
@@ -1012,6 +1025,9 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
                                       right: 5,
                                       child: BookSourceBadge(label),
                                     ),
+                                  if (widget.badgeBuilder?.call(book)
+                                      case final badge?)
+                                    Positioned(top: 5, left: 5, child: badge),
                                 ],
                               ),
                             ),

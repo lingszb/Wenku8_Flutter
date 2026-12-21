@@ -20,6 +20,7 @@ class BookGridTile extends StatelessWidget {
     this.progress,
     this.progressValue,
     this.seriesLabel,
+    this.comicBadge,
   });
 
   final Novel book;
@@ -28,6 +29,10 @@ class BookGridTile extends StatelessWidget {
   final Object? coverHeroTag;
   final String? sourceLabel, progress, seriesLabel;
   final double? progressValue;
+
+  /// Independent content-mode badge rendered over the cover, separate from
+  /// the source label and user metadata.
+  final Widget? comicBadge;
 
   Widget _cover(double width, double height) => SizedBox(
     height: height,
@@ -54,6 +59,8 @@ class BookGridTile extends StatelessWidget {
                 right: 4,
                 child: BookSourceBadge(sourceLabel!),
               ),
+            if (comicBadge != null)
+              Positioned(top: 4, left: 4, child: comicBadge!),
           ],
         ),
       ),

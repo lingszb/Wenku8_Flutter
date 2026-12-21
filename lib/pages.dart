@@ -42,6 +42,7 @@ import 'book_source_badge.dart';
 import 'book_search.dart';
 import 'blocked_tags_controls.dart';
 import 'catalog.dart';
+import 'comic_ui.dart';
 import 'glass_dock.dart';
 import 'home_navigation.dart';
 import 'glass_choices.dart';
@@ -1359,6 +1360,7 @@ class NovelRow extends StatelessWidget {
     this.seriesLabel,
     this.progress,
     this.progressValue,
+    this.comicBadge,
   });
   final Novel novel;
   final VoidCallback onTap;
@@ -1366,6 +1368,9 @@ class NovelRow extends StatelessWidget {
   final Object? coverHeroTag;
   final String? sourceLabel, seriesLabel, progress;
   final double? progressValue;
+
+  /// Independent content-mode badge; never derived from the genre/tag line.
+  final Widget? comicBadge;
 
   @override
   Widget build(BuildContext context) => JellyTapSurface(
@@ -1425,6 +1430,10 @@ class NovelRow extends StatelessWidget {
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
+                if (comicBadge != null) ...[
+                  const SizedBox(height: 5),
+                  Align(alignment: Alignment.centerLeft, child: comicBadge!),
+                ],
                 if (seriesLabel != null) ...[
                   const SizedBox(height: 4),
                   AppText(
@@ -2862,6 +2871,16 @@ class SettingsPage extends StatelessWidget {
           const SizedBox(height: 14),
           _sectionEntry(
             context,
+            id: 'comic',
+            title: '漫画识别',
+            subtitle: '自动识别阈值与判定依据',
+            code: 'SYSTEM / COMIC',
+            icon: CupertinoIcons.photo,
+            options: _comicOptions,
+          ),
+          const SizedBox(height: 14),
+          _sectionEntry(
+            context,
             id: 'effects',
             title: '性能与动效',
             subtitle: '振动反馈、帧率偏好与动态效果',
@@ -3246,6 +3265,15 @@ class SettingsPage extends StatelessWidget {
           ),
         ],
     ],
+  ];
+
+  List<Widget> _comicOptions(BuildContext context) => [
+    ComicSettingsSection(
+      organization: state.organization,
+      onError: (message) {
+        if (context.mounted) showNovelFeedback(context, message);
+      },
+    ),
   ];
 
   List<Widget> _effectsOptions(BuildContext context) => [
@@ -4173,7 +4201,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
 
   List<({NovelVolume? volume, int? chapter})> _directory() {
     if (isLoading || loadError != null) return const [];
-    final volumes = NovelVolume.of(novel.directoryChapters);
+    final volumes = novel.directoryVolumes;
     if (_directoryBook != novel.id) _expandedVolumes.clear();
     _expandedVolumes.retainAll(volumes.map((volume) => volume.key));
     if (volumes.isNotEmpty) _directoryBook = novel.id;
@@ -4477,6 +4505,16 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                   if (novel.tags.isNotEmpty) ...[
                                     const SizedBox(height: 20),
                                     _tags(context),
+                                  ],
+                                  if (isLocalBook(novel.id) &&
+                                      _localStore != null) ...[
+                                    const SizedBox(height: 20),
+                                    DetailComicSection(
+                                      bookId: novel.id,
+                                      store: _localStore!,
+                                      organization: state.organization,
+                                      reduceMotion: _reduceMotion,
+                                    ),
                                   ],
                                   if (_resumeChapter != null) ...[
                                     const SizedBox(height: 24),
@@ -5272,11 +5310,22 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   }
 
   String get _directoryCountLabel {
-    final count = novel.directory.length;
-    final volumes = NovelVolume.of(
-      novel.directoryChapters,
-    ).where((volume) => volume.title.isNotEmpty).length;
+    final groups = novel.directoryVolumes;
+    final pageGroups = groups
+        .where((volume) => volume.firstPage != null)
+        .toList(growable: false);
     final unit = novel.navigation?.entries.isNotEmpty == true ? '项' : '章';
+    if (pageGroups.isNotEmpty) {
+      final pages = pageGroups.fold<int>(
+        0,
+        (total, volume) => total + volume.length,
+      );
+      final rest = novel.directory.length - pages;
+      final summary = '$pages 页 · ${pageGroups.length} 组';
+      return rest > 0 ? '$summary · $rest $unit' : summary;
+    }
+    final count = novel.directory.length;
+    final volumes = groups.where((volume) => volume.title.isNotEmpty).length;
     return '${volumes > 0 ? '$volumes 卷 · ' : ''}$count $unit';
   }
 
@@ -5359,7 +5408,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                       ),
                       const SizedBox(height: 5),
                       AppText(
-                        '${volume.length} ${novel.navigation?.entries.isNotEmpty == true ? '项' : '章'}${cached == null ? '' : ' · $cached'}',
+                        '${volume.length} ${volume.firstPage != null ? '页' : (novel.navigation?.entries.isNotEmpty == true ? '项' : '章')}${cached == null ? '' : ' · $cached'}',
                         style: TextStyle(
                           fontSize: 13,
                           height: 1.5,

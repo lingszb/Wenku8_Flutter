@@ -104,6 +104,89 @@ class Novel {
     return result;
   }
 
+  // Only group the display rows. Page targets, IDs and the actual volumes
+  // remain stable for saved positions, annotations and illustration galleries.
+  static final _pageLabel = RegExp(
+    r'^(?:第\s*(\d+)\s*[页頁]|page\s*(\d+))$',
+    caseSensitive: false,
+  );
+
+  static int? _pageNumber(String title) {
+    final match = _pageLabel.firstMatch(title.trim());
+    return match == null ? null : int.tryParse(match[1] ?? match[2]!);
+  }
+
+  static final _volumeCache = Expando<List<NovelVolume>>();
+  List<NovelVolume> get directoryVolumes =>
+      _volumeCache[this] ??= _groupDirectory();
+
+  List<NovelVolume> _groupDirectory() {
+    const groupSize = 20;
+    final rows = directoryChapters;
+    final groups = <NovelVolume>[];
+    for (final volume in NovelVolume.of(rows)) {
+      // Keep real chapter headings, covers and credits outside page runs.
+      var start = volume.start;
+      var pending = volume.start;
+      while (start + groupSize <= volume.end) {
+        final first = _pageNumber(rows[start].title);
+        if (first == null) {
+          start++;
+          continue;
+        }
+        var end = start + 1;
+        while (end < volume.end &&
+            _pageNumber(rows[end].title) == first + (end - start)) {
+          end++;
+        }
+        if (end - start >= groupSize) {
+          if (pending < start) {
+            groups.add(
+              NovelVolume(
+                '${volume.key}:$pending',
+                volume.title,
+                pending,
+                start,
+              ),
+            );
+          }
+          final prefix = volume.title.isEmpty ? '' : '${volume.title} · ';
+          for (var i = start; i < end; i += groupSize) {
+            final stop = (i + groupSize).clamp(i, end);
+            final page = first + (i - start);
+            final range = stop == i + 1
+                ? '$page'
+                : '$page–${page + (stop - i) - 1}';
+            groups.add(
+              NovelVolume(
+                '${volume.key}:page:$i',
+                '$prefix第 $range 页',
+                i,
+                stop,
+                firstPage: page,
+              ),
+            );
+          }
+          pending = end;
+        }
+        start = end;
+      }
+      if (pending == volume.start) {
+        groups.add(volume);
+      } else if (pending < volume.end) {
+        groups.add(
+          NovelVolume(
+            '${volume.key}:$pending',
+            volume.title,
+            pending,
+            volume.end,
+          ),
+        );
+      }
+    }
+    return List.unmodifiable(groups);
+  }
+
   int directoryIndexFor(int chapter, {int paragraph = 0, int offset = 0}) {
     var best = 0;
     final rows = directory;
@@ -293,7 +376,16 @@ class NovelChapter {
 /// Contiguous volume ranges keep the original, flat chapter indices stable.
 /// Old directories without volume metadata remain a plain chapter list.
 class NovelVolume {
-  const NovelVolume(this.key, this.title, this.start, this.end);
+  const NovelVolume(
+    this.key,
+    this.title,
+    this.start,
+    this.end, {
+    this.firstPage,
+  });
+
+  /// First page number when this entry folds a run of consecutive page rows.
+  final int? firstPage;
   final String key, title;
   final int start, end;
   int get length => end - start;
