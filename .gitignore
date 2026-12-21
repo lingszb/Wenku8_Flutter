@@ -182,3 +182,4 @@ key.properties
 !/test/comic_detection_test.dart
 !/test/comic_reader_test.dart
 !/test/comic_ui_test.dart
+!/test/comic_navigation_test.dart

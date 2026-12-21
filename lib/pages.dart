@@ -43,6 +43,7 @@ import 'book_search.dart';
 import 'blocked_tags_controls.dart';
 import 'catalog.dart';
 import 'comic_reader_view.dart';
+import 'comic_thumbnail_strip.dart';
 import 'comic_ui.dart';
 import 'glass_dock.dart';
 import 'home_navigation.dart';
@@ -6144,6 +6145,75 @@ class _ReaderPageState extends State<ReaderPage>
     );
   }
 
+  void _comicBookmarksChanged() {
+    // Only comic mode shows marks; the novel reader keeps its own bookmark UI.
+    if (_comicMode && mounted) setState(() {});
+  }
+
+  /// Saves (or renames) the manual mark of one comic page through the shared
+  /// bookmark store. Renames update the existing record in place, so a page
+  /// never accumulates duplicate bookmarks.
+  Future<void> _saveComicMark(
+    ComicReaderPage page,
+    int pageIndex,
+    String label,
+  ) async {
+    final sequence = _comicPages;
+    final book = _sourceBook;
+    final chapterIndex = page.chapterIndex;
+    if (sequence == null ||
+        chapterIndex < 0 ||
+        chapterIndex >= book.chapters.length ||
+        book.chapters[chapterIndex].id != page.chapterId) {
+      throw const FormatException('当前页面已失效，请重新打开漫画');
+    }
+    final marks = comicPageMarksFromBookmarks(
+      sequence,
+      widget.state.bookmarksFor(book.id),
+    );
+    final existing = marks[pageIndex];
+    if (existing != null) {
+      if (existing.label == label) return;
+      await widget.state.setBookmarkQuote(book.id, existing.bookmarkId, label);
+      return;
+    }
+    var positionInChapter = 0;
+    var pagesInChapter = 0;
+    for (final candidate in sequence.pages) {
+      if (candidate.chapterId != page.chapterId) continue;
+      if (candidate.paragraph < page.paragraph) positionInChapter++;
+      pagesInChapter++;
+    }
+    // Same coordinates the comic progress saver writes, plus the exact
+    // paragraph so duplicate image URLs stay independent pages.
+    final offset = pagesInChapter > 1
+        ? positionInChapter / (pagesInChapter - 1)
+        : 0.0;
+    final position = ReadingPosition(
+      chapter: chapterIndex,
+      chapterId: page.chapterId,
+      offset: offset,
+      fraction: offset,
+      fontSize: _fontSize,
+      lineHeight: _lineHeight,
+      width: MediaQuery.sizeOf(context).width,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      paragraphIndex: page.paragraph,
+      chapterPage: positionInChapter + 1,
+      chapterPages: pagesInChapter,
+    );
+    final saved = await widget.state.addBookmark(
+      novel: book,
+      position: position,
+      quote: label,
+      imageUrl: page.url,
+    );
+    if (saved == null) throw const FormatException('当前页面无法保存标记');
+  }
+
+  Future<void> _removeComicMark(ComicPageMark mark) =>
+      widget.state.removeBookmark(_sourceBook.id, mark.bookmarkId);
+
   void _comicPrefsChanged(ComicReaderPreferences next) {
     setState(() => _comicReaderPrefs = next);
     unawaited(
@@ -6306,6 +6376,13 @@ class _ReaderPageState extends State<ReaderPage>
         onExit: _exitReader,
         onSwitchToNovel: _switchComicToNovel,
         state: widget.state,
+        marks: comicPageMarksFromBookmarks(
+          sequence,
+          widget.state.bookmarksFor(_sourceBook.id),
+        ),
+        onSaveMark: _saveComicMark,
+        onRemoveMark: _removeComicMark,
+        markChanges: widget.state.bookmarkChanges,
       );
     }
     return PopScope<void>(
@@ -6823,6 +6900,7 @@ class _ReaderPageState extends State<ReaderPage>
     _activityForeground =
         lifecycle == null || lifecycle == AppLifecycleState.resumed;
     _releaseReadingPosition = widget.state.holdReadingPosition(widget.novel.id);
+    widget.state.bookmarkChanges.addListener(_comicBookmarksChanged);
     _initComicRoute();
     _hideSystemStatus = _readerPreferences.hideSystemStatus;
     _showStatusInfo = _readerPreferences.showStatusInfo;
@@ -6893,6 +6971,8 @@ class _ReaderPageState extends State<ReaderPage>
       );
       widget.state.readerSettingsChanges.addListener(_paperChanged);
       widget.state.illustrationChanges.addListener(_illustrationLayoutChanged);
+      oldWidget.state.bookmarkChanges.removeListener(_comicBookmarksChanged);
+      widget.state.bookmarkChanges.addListener(_comicBookmarksChanged);
       _paper = _readerPreferences.paper;
       _hideSystemStatus = _readerPreferences.hideSystemStatus;
       _showStatusInfo = _readerPreferences.showStatusInfo;
@@ -6925,6 +7005,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   void dispose() {
+    widget.state.bookmarkChanges.removeListener(_comicBookmarksChanged);
     widget.state.illustrationChanges.removeListener(_illustrationLayoutChanged);
     _selection.removeListener(_syncReadingActivity);
     _readingActivity.dispose();

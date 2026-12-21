@@ -7,9 +7,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter/scheduler.dart';
 
+import 'app_interactions.dart' show showNovelFeedback;
 import 'app_ui.dart';
 import 'comic_reader_pages.dart';
 import 'comic_reader_preferences.dart';
+import 'comic_thumbnail_grid.dart';
+import 'comic_thumbnail_strip.dart';
 import 'glass_choices.dart';
 import 'library_state.dart';
 import 'local_platform.dart' show ReaderScreenBinding;
@@ -73,6 +76,10 @@ class ComicReaderView extends StatefulWidget {
     this.prefetchRadius = 2,
     this.pageKeys,
     this.state,
+    this.marks = const {},
+    this.onSaveMark,
+    this.onRemoveMark,
+    this.markChanges,
   });
 
   final String title;
@@ -102,6 +109,19 @@ class ComicReaderView extends StatefulWidget {
   /// When provided, reuses the existing `reader_controls` volume-key channel.
   final LibraryState? state;
 
+  /// Manual page marks keyed by page index, backed by [ReaderBookmark]s.
+  final Map<int, ComicPageMark> marks;
+
+  /// Persists a mark label for a page through the shared bookmark store.
+  final ComicMarkSaver? onSaveMark;
+
+  /// Removes the current page's mark from the shared bookmark store.
+  final ComicMarkRemover? onRemoveMark;
+
+  /// Notifies when bookmarks change outside this view, so an open overview
+  /// follows live mark updates.
+  final Listenable? markChanges;
+
   @override
   State<ComicReaderView> createState() => ComicReaderState();
 }
@@ -119,6 +139,9 @@ class ComicReaderState extends State<ComicReaderView> {
   int _scrollRefineGeneration = 0;
   StreamSubscription<int>? _pageKeys;
   int _prefetchGeneration = 0;
+  final GlobalKey _stripKey = GlobalKey();
+  final GlobalKey _markButtonKey = GlobalKey();
+  bool _savingMark = false;
 
   /// Index of the page currently shown.
   int get currentIndex => _index;
@@ -246,12 +269,105 @@ class ComicReaderState extends State<ComicReaderView> {
     return _cache.load(url);
   }
 
+  // ---- Thumbnails, overview and manual marks -----------------------------
+
+  /// Thumbnails reuse the reader's loader and cache; they never build a
+  /// second image cache.
+  Future<Uint8List> _loadThumbnailBytes(String url) => loadComicThumbnailBytes(
+    url: url,
+    loader: widget.loader,
+    loadFromCache: _cache.load,
+  );
+
+  void _nudgeThumbnailStrip() {
+    final state = _stripKey.currentState;
+    if (state is ComicThumbnailStripState) state.revealCurrent();
+  }
+
+  void _showFeedback(String message) {
+    if (!mounted) return;
+    showNovelFeedback(context, message);
+  }
+
+  Future<void> _openOverview() async {
+    if (widget.pages.isEmpty || !mounted) return;
+    final reduceMotion =
+        widget.state?.reduceMotion == true ||
+        MediaQuery.disableAnimationsOf(context);
+    // Mark names are read from bookmark ids at open time; external changes
+    // rebuild the overview through a revision notifier.
+    final selected = await showComicThumbnailOverview(
+      context: context,
+      pages: widget.pages,
+      initialIndex: _index,
+      loadBytes: _loadThumbnailBytes,
+      readMarks: _readMarks,
+      marksRevision: widget.markChanges,
+      reduceMotion: reduceMotion,
+    );
+    if (selected != null && mounted) _jumpTo(selected);
+  }
+
+  Future<void> _openMarkSheet() async {
+    if (widget.pages.isEmpty || _savingMark) return;
+    final page = widget.pages[_index]!;
+    final existing = widget.marks[_index];
+    final reduceMotion =
+        widget.state?.reduceMotion == true ||
+        MediaQuery.disableAnimationsOf(context);
+    final action = await showJellySheet<_ComicMarkAction>(
+      context: context,
+      reduceMotion: reduceMotion,
+      heightFactor: .58,
+      builder: (sheetContext) => _ComicMarkSheet(
+        initialLabel: existing?.label ?? '',
+        marked: existing != null,
+      ),
+    );
+    if (action == null || !mounted) return;
+    final saver = widget.onSaveMark;
+    if (saver == null) {
+      _showFeedback('当前无法保存标记');
+      return;
+    }
+    if (action.remove) {
+      final remover = widget.onRemoveMark;
+      if (remover == null || existing == null) return;
+      _savingMark = true;
+      try {
+        await remover(existing);
+      } catch (_) {
+        _showFeedback('移除标记失败，请重试');
+      } finally {
+        if (mounted) _savingMark = false;
+      }
+      return;
+    }
+    final label = action.label.trim();
+    if (existing != null && existing.label == label) return;
+    _savingMark = true;
+    try {
+      await saver(page, _index, label);
+    } catch (e) {
+      _showFeedback(e is FormatException ? e.message : '保存标记失败，请重试');
+    } finally {
+      if (mounted) _savingMark = false;
+    }
+  }
+
+  Map<int, ComicPageMark> _readMarks() => widget.marks;
+
   // ---- Navigation --------------------------------------------------------
 
   void _setIndex(int next) {
     if (widget.pages.isEmpty) return;
     final clamped = _clamp(next);
-    if (clamped == _index) return;
+    if (clamped == _index) {
+      // Keep an open thumbnail strip centered while the slider is dragged
+      // across several pages that resolve to the current one.
+      if (_chromeVisible) _nudgeThumbnailStrip();
+      return;
+    }
     setState(() {
       _index = clamped;
       _zoomed = false;
@@ -417,6 +533,11 @@ class ComicReaderState extends State<ComicReaderView> {
     switch (action) {
       case ComicTapAction.toggleMenu:
         setState(() => _chromeVisible = !_chromeVisible);
+        if (_chromeVisible) {
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => _revealMarkButton(),
+          );
+        }
       case ComicTapAction.next:
         _turn(1);
       case ComicTapAction.previous:
@@ -546,6 +667,31 @@ class ComicReaderState extends State<ComicReaderView> {
 
   // ---- Build -------------------------------------------------------------
 
+  void _revealMarkButton() {
+    if (!mounted || !_chromeVisible) return;
+    final context = _markButtonKey.currentContext;
+    final box = context?.findRenderObject();
+    if (context == null || box is! RenderBox || !box.hasSize || !box.attached) {
+      return;
+    }
+    final viewport = RenderAbstractViewport.maybeOf(box);
+    final position = Scrollable.maybeOf(context)?.position;
+    if (viewport == null || position == null) return;
+    final reveal = viewport.getOffsetToReveal(box, 1);
+    final hiddenBy =
+        reveal.offset +
+        reveal.rect.height -
+        position.pixels -
+        position.viewportDimension;
+    if (hiddenBy <= 0.5) return;
+    position.jumpTo(
+      (position.pixels + hiddenBy).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final prefs = widget.preferences;
@@ -610,6 +756,20 @@ class ComicReaderState extends State<ComicReaderView> {
                   index: _index,
                   count: count,
                   onJump: _jumpTo,
+                  marksOpen: widget.onSaveMark != null,
+                  marked: widget.marks[_index] != null,
+                  onOpenOverview: _openOverview,
+                  onOpenMark: _openMarkSheet,
+                  markButtonKey: _markButtonKey,
+                  strip: ComicThumbnailStrip(
+                    key: _stripKey,
+                    pages: widget.pages,
+                    currentIndex: _index,
+                    mode: prefs.mode,
+                    loadBytes: _loadThumbnailBytes,
+                    marks: widget.marks,
+                    onSelect: _jumpTo,
+                  ),
                 ),
               ),
           ],
@@ -833,11 +993,23 @@ class _ComicBottomBar extends StatelessWidget {
     required this.index,
     required this.count,
     required this.onJump,
+    required this.strip,
+    required this.marksOpen,
+    required this.marked,
+    required this.onOpenOverview,
+    required this.onOpenMark,
+    required this.markButtonKey,
   });
 
   final int index;
   final int count;
   final ValueChanged<int> onJump;
+  final Widget strip;
+  final bool marksOpen;
+  final bool marked;
+  final VoidCallback onOpenOverview;
+  final VoidCallback onOpenMark;
+  final GlobalKey markButtonKey;
 
   @override
   Widget build(BuildContext context) {
@@ -861,6 +1033,48 @@ class _ComicBottomBar extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (count > 1) strip,
+            Padding(
+              padding: const EdgeInsets.only(top: 2, bottom: 2),
+              child: Row(
+                children: [
+                  _ComicChromeAction(
+                    key: const ValueKey('comic-overview-button'),
+                    buttonKey: const ValueKey('comic-overview-action'),
+                    icon: CupertinoIcons.square_grid_2x2,
+                    label: '总览',
+                    onPressed: count > 0 ? onOpenOverview : null,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: AppText(
+                      '${count == 0 ? 0 : index + 1} / $count',
+                      key: const ValueKey('comic-page-indicator'),
+                      maxLines: 1,
+                      textAlign: TextAlign.center,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (marksOpen)
+                    _ComicChromeAction(
+                      key: markButtonKey,
+                      buttonKey: const ValueKey('comic-mark-button'),
+                      icon: marked
+                          ? CupertinoIcons.bookmark_fill
+                          : CupertinoIcons.bookmark,
+                      label: marked ? '已标记' : '标记',
+                      highlighted: marked,
+                      onPressed: onOpenMark,
+                    ),
+                ],
+              ),
+            ),
             if (count > 1)
               ReaderValueSlider(
                 sliderKey: const ValueKey('comic-page-slider'),
@@ -875,18 +1089,220 @@ class _ComicBottomBar extends StatelessWidget {
                 inline: true,
                 showLabels: false,
               ),
-            Padding(
-              padding: const EdgeInsets.only(top: 2, bottom: 4),
-              child: AppText(
-                '${count == 0 ? 0 : index + 1} / $count',
-                key: const ValueKey('comic-page-indicator'),
-                maxLines: 1,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ComicChromeAction extends StatelessWidget {
+  const _ComicChromeAction({
+    super.key,
+    required this.buttonKey,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.highlighted = false,
+  });
+
+  final Key buttonKey;
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+  final bool highlighted;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onPressed != null;
+    final accent = Theme.of(context).colorScheme.primary;
+    final foreground = !enabled
+        ? Colors.white.withValues(alpha: .45)
+        : highlighted
+        ? accent
+        : Colors.white;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: label,
+      excludeSemantics: true,
+      child: Material(
+        color: highlighted
+            ? accent.withValues(alpha: .2)
+            : Colors.white.withValues(alpha: .12),
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          key: buttonKey,
+          borderRadius: BorderRadius.circular(16),
+          onTap: onPressed,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              minHeight: 36,
+              minWidth: 44,
+              maxWidth: 112,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ArchiveIcon(
+                    icon,
+                    size: 15,
+                    color: foreground,
+                    animate: false,
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: AppText(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: foreground,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ComicMarkAction {
+  const _ComicMarkAction.save(this.label) : remove = false;
+  const _ComicMarkAction.remove() : remove = true, label = '';
+
+  final bool remove;
+  final String label;
+}
+
+class _ComicMarkSheet extends StatefulWidget {
+  const _ComicMarkSheet({required this.initialLabel, required this.marked});
+
+  final String initialLabel;
+  final bool marked;
+
+  @override
+  State<_ComicMarkSheet> createState() => _ComicMarkSheetState();
+}
+
+class _ComicMarkSheetState extends State<_ComicMarkSheet> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialLabel,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _save() =>
+      Navigator.of(context).pop(_ComicMarkAction.save(_controller.text));
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        8,
+        20,
+        16 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ArchiveSection(title: '页面标记', code: 'COMIC / MARK'),
+            const SizedBox(height: 8),
+            TextField(
+              key: const ValueKey('comic-mark-input'),
+              controller: _controller,
+              autofocus: true,
+              maxLength: 30,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _save(),
+              style: TextStyle(color: scheme.onSurface, fontSize: 15),
+              decoration: InputDecoration(
+                labelText: '标记名称（可选）',
+                hintText: '例如：第 3 话、目录、彩页',
+                errorStyle: TextStyle(color: scheme.error, fontSize: 11),
+                suffixIcon: IconButton(
+                  key: const ValueKey('comic-mark-input-clear'),
+                  tooltip: '清空名称',
+                  onPressed: _controller.clear,
+                  icon: ArchiveIcon(
+                    CupertinoIcons.clear_circled,
+                    size: 16,
+                    color: scheme.onSurfaceVariant,
+                    animate: false,
+                  ),
                 ),
               ),
+              buildCounter:
+                  (
+                    context, {
+                    required currentLength,
+                    required isFocused,
+                    required maxLength,
+                  }) => null,
+            ),
+            const SizedBox(height: 4),
+            AppText(
+              '名称留空时作为普通页签保存；标记会出现在「我的 → 书签」并随备份保留。',
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.5,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                if (widget.marked)
+                  Expanded(
+                    child: OutlinedButton(
+                      key: const ValueKey('comic-mark-remove'),
+                      onPressed: () => Navigator.of(
+                        context,
+                      ).pop(const _ComicMarkAction.remove()),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: scheme.error,
+                        minimumSize: const Size(0, 46),
+                      ),
+                      child: const AppText(
+                        '移除标记',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                if (widget.marked) const SizedBox(width: 10),
+                Expanded(
+                  flex: widget.marked ? 1 : 2,
+                  child: FilledButton(
+                    key: const ValueKey('comic-mark-save'),
+                    onPressed: _save,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 46),
+                    ),
+                    child: const AppText(
+                      '保存标记',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
