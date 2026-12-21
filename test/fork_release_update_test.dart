@@ -18,7 +18,7 @@ void main() {
 
   const name = 'wenku8-0.5.7-arm64-v8a.apk';
   Map<String, dynamic> release({
-    String repository = 'lingszb/Wenku8_Flutter',
+    String repository = 'lingszb/zhijian',
   }) => {
     'tag_name': 'v0.5.7+2278',
     'assets': [

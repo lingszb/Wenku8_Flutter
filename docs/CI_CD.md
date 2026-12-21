@@ -51,14 +51,14 @@ Windows 上可用 `Get-FileHash -Algorithm SHA256` 核对 APK 文件，用 Andro
 
 发行包名：`io.github.lingszb.wenku8.localreader`，名称“纸间”。通过 Gradle 的 `wenkuForkDistribution` 属性隔离发行身份，不改变现有 Debug 预览包；签名独立于上游与 Debug。原生 MethodChannel、书籍数据和备份格式不改。发行包与预览包独立安装，迁移书库请使用应用备份/导入，不要卸载旧包清空数据。
 
-更新来源固定为 fork 自身的 GitHub Releases `lingszb/Wenku8_Flutter`，不依赖上游仓库或任何镜像。APK 命名沿用更新器契约 `wenku8-<version>-arm64-v8a.apk`，校验文件另行记录构建身份。当前只交付 ARM64 APK，其他 ABI 不宣称已支持。
+更新来源固定为 fork 自身的 GitHub Releases `lingszb/zhijian`，不依赖上游仓库或任何镜像。APK 命名沿用更新器契约 `wenku8-<version>-arm64-v8a.apk`，校验文件另行记录构建身份。当前只交付 ARM64 APK，其他 ABI 不宣称已支持。
 
 ### 手动验证，不公开发布
 
 先在 Actions 中选择 `Android Release`，在 **master** 运行，或：
 
 ```powershell
-gh workflow run fork-release.yml --repo lingszb/Wenku8_Flutter --ref master
+gh workflow run fork-release.yml --repo lingszb/zhijian --ref master
 ```
 
 手动运行同样执行 Release 构建、签名与验证，上传 `local-reader-signed-release-<run_number>`，保留 14 天；**不会创建 Tag 或 GitHub Release**。这用于在正式发布前验证签名、包身份及安装。

@@ -13,10 +13,10 @@ export 'current_release_content.dart'
 
 const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
-  defaultValue: 'lingszb/Wenku8_Flutter',
+  defaultValue: 'lingszb/zhijian',
 );
-const currentAppVersion = '0.1.5B';
-const currentAppBuild = 9;
+const currentAppVersion = '0.1.5';
+const currentAppBuild = 10;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(this.major, this.minor, this.patch, [this.build = 0]);
