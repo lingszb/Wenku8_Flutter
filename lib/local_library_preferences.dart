@@ -15,6 +15,7 @@ import 'book_shelf_preferences.dart';
 import 'book_shelf_content_preferences.dart';
 import 'book_tag_catalog.dart';
 import 'local_book_series.dart';
+import 'comic_detection.dart';
 
 enum LocalLibraryView { shelf, list, grid, shelfGrid }
 
@@ -119,6 +120,8 @@ class LocalLibraryPreferences extends ChangeNotifier {
   String shelfSelected = all;
   final Map<String, Map<String, dynamic>> _groups = {};
   final Map<int, Map<String, dynamic>> _assignments = {};
+  final Map<int, ComicModeOverride> _comicModes = {};
+  ComicDetectionThresholds comicThresholds = const ComicDetectionThresholds();
   final _assignmentRevisions = <int, int>{};
   int _nextAssignmentRevision = 0;
   int _clock = 0;
@@ -151,6 +154,33 @@ class LocalLibraryPreferences extends ChangeNotifier {
   String groupOf(int id) {
     final value = _assignments[id]?['group'];
     return value is String && _hasGroup(value) ? value : unfiled;
+  }
+
+  /// Per-book three-state override; books without a record stay automatic.
+  ComicModeOverride comicModeOverride(int id) =>
+      _comicModes[id] ?? ComicModeOverride.auto;
+
+  Map<int, ComicModeOverride> get comicModeOverrides =>
+      Map.unmodifiable(_comicModes);
+
+  /// Comic settings live under their own keys so the existing backup and
+  /// restore path can carry them without touching the classification record.
+  /// [notify] is for callers that restore records after construction; plain
+  /// [load] initialization stays silent.
+  void loadComicPreferences({bool notify = false}) {
+    final stored = preferences.get(comicThresholdsPreferenceKey);
+    comicThresholds = ComicDetectionThresholds.decode(
+      stored is String ? stored : null,
+    );
+    _comicModes.clear();
+    for (final key in preferences.getKeys()) {
+      if (!key.startsWith(comicModePreferencePrefix)) continue;
+      final id = int.tryParse(key.substring(comicModePreferencePrefix.length));
+      if (id == null || id <= 0 || id > 0x7fffffff) continue;
+      final mode = decodeComicModePreference(preferences.get(key));
+      if (mode != ComicModeOverride.auto) _comicModes[id] = mode;
+    }
+    if (notify && !_disposed) notifyListeners();
   }
 
   /// An in-memory guard for delayed edits, not a value to persist or synchronize.
@@ -241,6 +271,7 @@ class LocalLibraryPreferences extends ChangeNotifier {
   }
 
   void load() {
+    loadComicPreferences();
     final text = preferences.getString(key);
     if (text == null) return;
     final raw = jsonDecode(text);
@@ -567,6 +598,45 @@ class LocalLibraryPreferences extends ChangeNotifier {
     shelfContent = next;
     if (!_disposed) notifyListeners();
   });
+
+  Future<void> setComicThresholds(ComicDetectionThresholds value) {
+    final checked = value.clamped;
+    return _organize(() async {
+      if (!await preferences.setString(
+        comicThresholdsPreferenceKey,
+        checked.encode(),
+      )) {
+        throw const FormatException('漫画识别阈值保存失败');
+      }
+      comicThresholds = checked;
+      if (!_disposed) notifyListeners();
+    });
+  }
+
+  Future<void> setComicModeOverride(int bookId, ComicModeOverride value) =>
+      _organize(() async {
+        final recordKey = comicModePreferenceKey(bookId);
+        if (recordKey == null) throw const FormatException('书籍标识无效');
+        final next = {..._comicModes};
+        if (value == ComicModeOverride.auto) {
+          next.remove(bookId);
+          if (!await preferences.remove(recordKey)) {
+            throw const FormatException('漫画阅读方式保存失败');
+          }
+        } else {
+          next[bookId] = value;
+          if (!await preferences.setString(
+            recordKey,
+            encodeComicModePreference(value),
+          )) {
+            throw const FormatException('漫画阅读方式保存失败');
+          }
+        }
+        _comicModes
+          ..clear()
+          ..addAll(next);
+        if (!_disposed) notifyListeners();
+      });
 
   Future<void> setSort(LocalLibrarySort value) {
     sort = value;

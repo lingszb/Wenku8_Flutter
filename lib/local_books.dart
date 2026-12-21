@@ -42,6 +42,7 @@ import 'reader_block_spacing.dart';
 import 'epub_rich_text.dart';
 import 'local_image_layout.dart';
 import 'reader_coordinate_map.dart';
+import 'comic_detection.dart';
 
 export 'book_identity.dart' show localBookIdStart, isLocalBook;
 
@@ -55,7 +56,7 @@ part 'local_book_navigation.dart';
 const epubRichTextVersion = 3;
 
 /// Imported package metadata that can be backfilled without rewriting prose.
-const epubMetadataVersion = 2;
+const epubMetadataVersion = 3;
 const _maxBookRecordBytes = 4 * 1024 * 1024;
 
 class ImportedBook {
@@ -255,6 +256,8 @@ Novel _novel(
   String illustrator = '',
   String publisher = '',
   String publishedDate = '',
+  bool prePaginated = false,
+  ComicPageDirection? pageDirection,
 }) => Novel(
   id: id,
   title: _metadataText(title),
@@ -271,6 +274,8 @@ Novel _novel(
   illustrator: _metadataText(illustrator),
   publisher: _metadataText(publisher),
   publishedDate: _metadataText(publishedDate),
+  prePaginated: prePaginated,
+  pageDirection: pageDirection,
 );
 
 /// Entries are decoded lazily, only after declared sizes and names are checked.
@@ -294,6 +299,8 @@ typedef _EpubMetadata = ({
   String description,
   String publisher,
   String date,
+  bool prePaginated,
+  ComicPageDirection? pageDirection,
 });
 
 /// OPF creators can carry their role as `opf:role` (EPUB 2) or as a refined
@@ -393,6 +400,23 @@ _EpubMetadata _epubMetadata(List<XmlElement> elements) {
             .trim() ??
         '',
   );
+  // EPUB 3 fixed-layout package metadata: `<meta property="rendition:layout">
+  // pre-paginated</meta>`. Older generators may use the content attribute.
+  String meta(String property, {bool content = false}) {
+    for (final e in elements) {
+      if (e.name.local != 'meta' ||
+          e.getAttribute('refines') != null ||
+          (e.getAttribute('property') ?? '').trim().toLowerCase() != property) {
+        continue;
+      }
+      final text = e.innerText.trim();
+      if (!content) return text;
+      final value = text.isNotEmpty ? text : (e.getAttribute('content') ?? '');
+      return value.trim();
+    }
+    return '';
+  }
+
   return (
     title: title,
     subtitle: subtitle,
@@ -402,6 +426,15 @@ _EpubMetadata _epubMetadata(List<XmlElement> elements) {
     description: description,
     publisher: publisher,
     date: date,
+    prePaginated:
+        meta('rendition:layout', content: true).trim().toLowerCase() ==
+        'pre-paginated',
+    pageDirection: ComicPageDirection.parse(
+      elements
+          .where((e) => e.name.local == 'spine')
+          .firstOrNull
+          ?.getAttribute('page-progression-direction'),
+    ),
   );
 }
 
@@ -1639,6 +1672,8 @@ ImportedBook _epub(
       illustrator: metadata.illustrator,
       publisher: metadata.publisher,
       publishedDate: metadata.date,
+      prePaginated: metadata.prePaginated,
+      pageDirection: metadata.pageDirection,
     ),
     digest,
     bodies,
@@ -2151,6 +2186,8 @@ Map<String, Object?>? _readStoredEpubMetadata(_MetadataBackfillJob job) {
       'tags': metadata.tags,
       'publisher': metadata.publisher,
       'date': metadata.date,
+      'prePaginated': metadata.prePaginated,
+      'pageDirection': metadata.pageDirection?.name ?? '',
     };
   } catch (_) {
     // A damaged or missing original keeps the imported snapshot readable and
@@ -2441,6 +2478,7 @@ class LocalBookStore extends ChangeNotifier
   final LocalDocumentAccess documentAccess;
   final Map<int, LocalTextIndex> _linkedIndices = {};
   final Map<int, Novel> _books = {};
+  final Map<int, ComicProfile> _comicProfiles = {};
   final Map<int, Map<String, dynamic>> _sources = {};
   final Map<int, bool> _epubLayouts = {};
   String? _epubLayoutError;
@@ -2643,6 +2681,10 @@ class LocalBookStore extends ChangeNotifier
     }
     final date = parsed['date'];
     if (date is String && date.isNotEmpty) recordNovel['publishedDate'] = date;
+    if (parsed['prePaginated'] == true) recordNovel['prePaginated'] = true;
+    if (parsed['pageDirection'] is String && parsed['pageDirection'] != '') {
+      recordNovel['pageDirection'] = parsed['pageDirection'];
+    }
     recordSource['metadata'] = epubMetadataVersion;
     final nextRecord = {
       ...record,
@@ -2974,6 +3016,7 @@ class LocalBookStore extends ChangeNotifier
     _sources
       ..clear()
       ..addAll(loaded.sources);
+    _comicProfiles.clear();
     _metadataBackfills.clear();
     LocalBookMedia.root = directory;
     LocalBookMedia.importWarnings = this;
@@ -3144,6 +3187,7 @@ class LocalBookStore extends ChangeNotifier
       if (imported.novel != null) {
         _books[imported.id] = imported.novel!;
         _sources[imported.id] = imported.source!;
+        _comicProfiles.remove(imported.id);
         await _refreshSeries(originals: {imported.id});
         if (!_disposed) notifyListeners();
       } else if (renewOriginalReference &&
@@ -3871,6 +3915,7 @@ class LocalBookStore extends ChangeNotifier
         _books.remove(value);
         _sources.remove(value);
         _linkedIndices.remove(value);
+        _comicProfiles.remove(value);
         if (reference != null) await _releaseUnusedTextReference(reference);
         _coveredBooks.remove(value);
         LocalBookMedia.evict(value);

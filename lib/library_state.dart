@@ -36,6 +36,7 @@ import 'reader_content.dart' show validReaderIllustrationUrl;
 import 'reader_annotation_range.dart';
 import 'reading_activity.dart';
 import 'reading_moments.dart';
+import 'comic_detection.dart' show comicModePreferencePrefix;
 export 'reading_entry.dart';
 
 enum ReadingJumpReminderScope { book, chapter }
@@ -3920,6 +3921,8 @@ class LibraryState extends ChangeNotifier {
               );
               changed[key] = entry.value;
             }
+          } else if (key.startsWith(comicModePreferencePrefix)) {
+            if (importPreferences) changed[key] = entry.value;
           } else if (key.startsWith('book_merge_')) {
             changed[key] = {
               ...?_prefs.getStringList(key),
@@ -4123,6 +4126,9 @@ class LibraryState extends ChangeNotifier {
           _bookReaderStyles
             ..clear()
             ..addAll(bookStyles);
+          // Reload the cached comic settings after the restored records commit
+          // and notify listeners so pages bound to them refresh.
+          _organization?.loadComicPreferences(notify: true);
         }
         for (final entry in changed.entries.where(
           (entry) => entry.key.startsWith('illustration_layout_'),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'book_search.dart';
 import 'book_navigation.dart';
+import 'comic_detection.dart' show ComicPageDirection;
 export 'book_navigation.dart';
 
 /// A source-neutral book model shared by the Android legacy API and local tests.
@@ -22,6 +23,8 @@ class Novel {
     this.illustrator = '',
     this.publisher = '',
     this.publishedDate = '',
+    this.prePaginated = false,
+    this.pageDirection,
   });
 
   final int id;
@@ -33,6 +36,11 @@ class Novel {
   final String illustrator;
   final String publisher;
   final String publishedDate;
+
+  /// Optional EPUB fixed-layout signals. Old records omit both and keep the
+  /// default values; neither is a user genre or tag.
+  final bool prePaginated;
+  final ComicPageDirection? pageDirection;
   final List<Color> colors;
   final List<NovelChapter> chapters;
   final bool isComplete;
@@ -163,6 +171,12 @@ class Novel {
     lastUpdate: lastUpdate,
     chapterCount: chapterCount,
     navigation: navigation,
+    subtitle: subtitle,
+    illustrator: illustrator,
+    publisher: publisher,
+    publishedDate: publishedDate,
+    prePaginated: prePaginated,
+    pageDirection: pageDirection,
   );
 
   Novel withChapters(List<NovelChapter> items) => Novel(
@@ -182,6 +196,8 @@ class Novel {
     illustrator: illustrator,
     publisher: publisher,
     publishedDate: publishedDate,
+    prePaginated: prePaginated,
+    pageDirection: pageDirection,
   );
 
   Map<String, Object?> toSnapshot() => {
@@ -200,6 +216,8 @@ class Novel {
     if (illustrator.isNotEmpty) 'illustrator': illustrator,
     if (publisher.isNotEmpty) 'publisher': publisher,
     if (publishedDate.isNotEmpty) 'publishedDate': publishedDate,
+    if (prePaginated) 'prePaginated': true,
+    if (pageDirection != null) 'pageDirection': pageDirection!.name,
   };
 
   factory Novel.fromSnapshot(Map<String, dynamic> value) {
@@ -238,6 +256,8 @@ class Novel {
       publishedDate: value['publishedDate'] is String
           ? value['publishedDate'] as String
           : '',
+      prePaginated: value['prePaginated'] == true,
+      pageDirection: ComicPageDirection.parse(value['pageDirection']),
     );
   }
 }

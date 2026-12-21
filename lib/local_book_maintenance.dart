@@ -396,6 +396,84 @@ Future<int> _compactStoredEpub(
 }
 
 extension LocalBookMaintenance on LocalBookStore {
+  /// Lazily derives comic indicators from stored chapter bodies. The scan is
+  /// read-only: originals, chapter IDs, reading progress and bookmarks are
+  /// never rewritten. A missing, damaged or unauthorized chapter is skipped so
+  /// one bad file cannot fail the book or clear the library. Results are cached
+  /// per store instance; layout signals are always read from current metadata.
+  Future<ComicProfile?> comicProfile(int id) async {
+    if (_books[id] case final novel?) {
+      return _originalComicProfile(id, novel);
+    }
+    final series = _series[id];
+    if (series == null || !_seriesBooks.containsKey(id)) return null;
+    final profiles = <ComicProfile>[];
+    for (final volume in series.volumes) {
+      final novel = _books[volume.bookId];
+      if (novel == null) continue;
+      profiles.add(await _originalComicProfile(volume.bookId, novel));
+    }
+    return _mergeComicProfiles(profiles);
+  }
+
+  /// Classifies the stored book without persisting the result or touching
+  /// `book.genre`, tags or any other user metadata.
+  Future<ComicDetectionResult?> comicDetection(
+    int id, {
+    ComicDetectionThresholds thresholds = const ComicDetectionThresholds(),
+  }) async {
+    final profile = await comicProfile(id);
+    return profile == null
+        ? null
+        : detectComic(profile, thresholds: thresholds);
+  }
+
+  Future<ComicProfile> _originalComicProfile(int id, Novel novel) async {
+    var counts = _comicProfiles[id];
+    if (counts == null) {
+      final scan = await _scanComicProfile(id, novel);
+      counts = scan.profile;
+      // Only a complete scan of the same book instance is cached. A book
+      // replaced or removed mid-scan never receives a stale write, and a
+      // partial scan (for example a temporarily revoked grant) is retried on
+      // the next query instead of being stored as an empty result.
+      if (scan.complete && identical(_books[id], novel)) {
+        _comicProfiles[id] = counts;
+      }
+    }
+    return counts.withSignals(
+      prePaginated: novel.prePaginated,
+      pageDirection: novel.pageDirection,
+    );
+  }
+
+  Future<({ComicProfile profile, bool complete})> _scanComicProfile(
+    int id,
+    Novel novel,
+  ) async {
+    final builder = ComicProfileBuilder();
+    final layout = _sources[id]?['layoutFolder'];
+    final prefix = _richLayoutFolders.contains(layout) ? '$layout/' : '';
+    var complete = true;
+    for (var index = 0; index < novel.chapters.length; index++) {
+      try {
+        if (isLinkedText(id)) {
+          builder.addBody(await _linkedIndex(id).body(textAccess, index));
+        } else {
+          final file = File(
+            '${directory.path}/$id/${prefix}c${novel.chapters[index].id}.txt',
+          );
+          builder.addBody(await readLocalText(file));
+        }
+      } catch (_) {
+        // Missing, damaged or unauthorized chapters are skipped; remaining
+        // chapters still yield a profile and nothing is rewritten or cleared.
+        complete = false;
+      }
+    }
+    return (profile: builder.build(), complete: complete);
+  }
+
   bool canResolveCoordinates(int id, Map<String, dynamic> position) {
     final book = this.book(id);
     if (book == null || book.chapters.isEmpty) return false;
@@ -525,6 +603,7 @@ extension LocalBookMaintenance on LocalBookStore {
           _books[id] = Novel.fromSnapshot(
             Map<String, dynamic>.from(record['novel']),
           ).withChapters(before.chapters);
+          _comicProfiles.remove(id);
           await _refreshSeries(originals: {id});
           result = const LocalMaintenanceResult(
             '排版已升级，目录与旧定位保留',
@@ -547,6 +626,7 @@ extension LocalBookMaintenance on LocalBookStore {
             ...before.toSnapshot(),
             'coverUrl': cover,
           }).withChapters(before.chapters);
+          _comicProfiles.remove(id);
           LocalBookMedia.evict(id);
           _coveredBooks.remove(id);
           result = LocalMaintenanceResult(
@@ -608,4 +688,30 @@ Future<int> _compactStoredText(({String root, int id}) job) async {
     }
   }
   return freed;
+}
+
+const _richLayoutFolders = {
+  'layout-rich-v1',
+  'layout-rich-v2',
+  'layout-rich-v3',
+  'layout-markup-v1',
+};
+
+ComicProfile _mergeComicProfiles(Iterable<ComicProfile> profiles) {
+  var imagePages = 0, totalUnits = 0, bodyChars = 0, prePaginated = false;
+  ComicPageDirection? direction;
+  for (final profile in profiles) {
+    imagePages += profile.imagePages;
+    totalUnits += profile.totalUnits;
+    bodyChars += profile.bodyChars;
+    prePaginated = prePaginated || profile.prePaginated;
+    direction ??= profile.pageDirection;
+  }
+  return ComicProfile(
+    imagePages: imagePages,
+    totalUnits: totalUnits,
+    bodyChars: bodyChars,
+    prePaginated: prePaginated,
+    pageDirection: direction,
+  );
 }
