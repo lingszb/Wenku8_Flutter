@@ -59,6 +59,11 @@ class GlassAppearance extends InheritedWidget {
   final double blur;
   final double opacity;
 
+  static double dockBlur(BuildContext context) =>
+      PerformanceScope.of(context).frosted
+      ? of(context).blur.clamp(0.0, 12.0)
+      : 0.0;
+
   static GlassAppearance of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<GlassAppearance>() ??
       const GlassAppearance(child: SizedBox.shrink());
@@ -660,6 +665,13 @@ class GlassText extends StatelessWidget {
   );
 }
 
+Duration _pressDuration(PerformancePreferences controls, bool pressed) {
+  if (!controls.quickPress) {
+    return pressed ? NovelMotion.contact : NovelMotion.enter;
+  }
+  return Duration(milliseconds: pressed ? 80 : 180);
+}
+
 class LiquidGlass extends StatefulWidget {
   const LiquidGlass({
     super.key,
@@ -720,13 +732,13 @@ class _LiquidGlassState extends State<LiquidGlass> {
     final tint =
         widget.tintColor ??
         GlassAppearance.tintOf(context, opacity: tintOpacity);
+    final controls = PerformanceScope.of(context);
+    final reduceMotion = media.disableAnimations || !controls.press;
     return AnimatedScale(
-      scale: _pressed && !media.disableAnimations ? .97 : 1,
-      duration: media.disableAnimations || _cancelledPress
+      scale: _pressed && !reduceMotion ? .97 : 1,
+      duration: reduceMotion || _cancelledPress
           ? Duration.zero
-          : _pressed
-          ? NovelMotion.contact
-          : NovelMotion.enter,
+          : _pressDuration(controls, _pressed),
       curve: NovelMotion.settle,
       child: NativeBackdrop(
         bypass: widget.transparent,
@@ -784,7 +796,9 @@ class _LiquidGlassState extends State<LiquidGlass> {
                         }),
                   splashFactory: NoSplash.splashFactory,
                   splashColor: Colors.transparent,
-                  highlightColor: Colors.transparent,
+                  highlightColor: reduceMotion
+                      ? Theme.of(context).colorScheme.onSurface.withValues(alpha: .08)
+                      : Colors.transparent,
                   hoverColor: Colors.transparent,
                   child: Padding(
                     padding: widget.padding,
@@ -1394,14 +1408,14 @@ class _ContentPanelState extends State<ContentPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final controls = PerformanceScope.of(context);
+    final reduceMotion =
+        MediaQuery.disableAnimationsOf(context) || !controls.press;
     return AnimatedScale(
       scale: _pressed && !reduceMotion ? .975 : 1,
       duration: reduceMotion
           ? Duration.zero
-          : _pressed
-          ? NovelMotion.contact
-          : NovelMotion.enter,
+          : _pressDuration(controls, _pressed),
       curve: NovelMotion.settle,
       child: Material(
         color: widget.backgroundColor ?? Theme.of(context).colorScheme.surface,
@@ -1423,7 +1437,9 @@ class _ContentPanelState extends State<ContentPanel> {
               ? null
               : (pressed) => setState(() => _pressed = pressed),
           splashFactory: NoSplash.splashFactory,
-          highlightColor: Colors.transparent,
+          highlightColor: reduceMotion
+              ? Theme.of(context).colorScheme.onSurface.withValues(alpha: .08)
+              : Colors.transparent,
           child: ArchiveIconContact(
             pressed: _pressed,
             activation: _iconActivation,
@@ -1462,16 +1478,16 @@ class _JellyTapSurfaceState extends State<JellyTapSurface> {
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final controls = PerformanceScope.of(context);
+    final reduceMotion =
+        MediaQuery.disableAnimationsOf(context) || !controls.press;
     return AnimatedScale(
       scale: _pressed && !reduceMotion ? .985 : 1,
       // A scroll winning the gesture is not a released tap. Do not leave a
       // settling scale on the card while its list is already flinging.
       duration: reduceMotion || _cancelledPress
           ? Duration.zero
-          : _pressed
-          ? NovelMotion.contact
-          : NovelMotion.enter,
+          : _pressDuration(controls, _pressed),
       curve: NovelMotion.settle,
       child: Material(
         color: Colors.transparent,
@@ -1479,7 +1495,9 @@ class _JellyTapSurfaceState extends State<JellyTapSurface> {
           key: widget.tapKey,
           enableFeedback: false,
           splashFactory: NoSplash.splashFactory,
-          highlightColor: Colors.transparent,
+          highlightColor: reduceMotion
+              ? Theme.of(context).colorScheme.onSurface.withValues(alpha: .08)
+              : Colors.transparent,
           onTapCancel: widget.onTap == null
               ? null
               : () => _cancelledPress = true,

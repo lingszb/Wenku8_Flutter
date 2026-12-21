@@ -507,7 +507,7 @@ class _NativeBackdropState extends State<NativeBackdrop> {
       return widget.child;
     }
     if (widget.effect == NativeEffect.glass && !preferences.glass) {
-      return _lightweightGlass(preferences.blur);
+      return _lightweightGlass(preferences);
     }
     final config = widget.effect == NativeEffect.glass && !preferences.blur
         ? widget.withoutBlur()
@@ -515,17 +515,26 @@ class _NativeBackdropState extends State<NativeBackdrop> {
     return _buildEffect(context, config);
   }
 
-  Widget _lightweightGlass(bool blurEnabled) {
+  Widget _lightweightGlass(PerformancePreferences preferences) {
+    final blurEnabled = preferences.blur && !MediaQuery.highContrastOf(context);
     Widget buildSurface() {
       final sigma = blurEnabled
           ? widget.morph?.resolve(widget.morph!.blur, widget.blur) ??
                 widget.blur
           : 0.0;
       final surface = Theme.of(context).colorScheme.surface;
-      final tint = ui.Color.alphaBlend(
-        widget.tint,
-        surface.withValues(alpha: sigma > 0 ? .72 : .96),
-      );
+      final tint = preferences.frosted && sigma > 0
+          ? widget.tint.withValues(alpha: widget.tint.a.clamp(.55, 1.0))
+          : ui.Color.alphaBlend(
+              widget.tint,
+              surface.withValues(
+                alpha: !preferences.enabled
+                    ? 1
+                    : sigma > 0
+                    ? .72
+                    : .96,
+              ),
+            );
       Widget content = ColoredBox(color: tint, child: widget.child);
       if (sigma > 0) {
         content = BackdropFilter(

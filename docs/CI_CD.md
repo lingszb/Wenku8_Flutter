@@ -42,6 +42,8 @@ Windows 上可用 `Get-FileHash -Algorithm SHA256` 核对 APK 文件，用 Andro
 
 新增 `Android Release` 工作流：
 
+测试版使用 `0.1.5-beta+9` 形式的 pubspec 版本，Android 与应用显示 `0.1.5B`，对应 Tag `v0.1.5B`。该 Tag 仅创建 GitHub 预发布，不设为 Latest。相同版本的后续稳定版须递增 Android 构建号。
+
 1. 版本 Tag `v<version>` 或 `v<version>+<build>` 必须与 `pubspec.yaml` 一致，版本常量与 CHANGELOG 对应章节也必须一致。Tag 必须指向已进入 `master` 的提交。
 2. 对精确提交重新执行源码检查、静态分析与单元/Widget 测试，然后构建 ARM64 **未签名 Release-mode APK**。
 3. 独立签名 job 从 `android-release` 环境获取证书，签名并验证包名、版本号、非 Debug 属性、ABI 和固定证书 SHA256。

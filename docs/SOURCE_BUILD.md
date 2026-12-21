@@ -9,11 +9,12 @@ CI 基线为 Flutter 3.47.9、JDK 17、Android SDK 36；本机版本、路径和
 ```powershell
 flutter pub get
 flutter analyze --no-fatal-infos
-flutter build apk --debug --target-platform android-x64
-flutter run -d <device-id>
+flutter build apk --release --target-platform android-x64
+# 核对包名、签名并备份书库后安装
+adb -s <serial> install -r build/app/outputs/flutter-apk/app-release.apk
 ```
 
-`android-x64` 为本机模拟器构建；真实 ARM64 设备应使用 `--target-platform android-arm64`，CI 会构建该目标的 Debug APK，设备运行验收另行记录。调试包使用独立的 `org.mewx.wenku8_flutter.source_preview` applicationId。
+`android-x64` 为本机模拟器构建；真实 ARM64 设备应使用 `--target-platform android-arm64`，CI 会构建该目标的 Debug APK，设备运行验收另行记录。本地 Release 预览包默认使用独立的 `org.mewx.wenku8_flutter.source_preview` applicationId。
 
 ## 当前范围
 

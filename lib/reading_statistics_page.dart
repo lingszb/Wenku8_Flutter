@@ -35,6 +35,23 @@ enum _StatisticsCategory {
   final IconData icon;
 }
 
+enum _ViewModule {
+  summary(_StatisticsCategory.overview, '阅读数据摘要'),
+  library(_StatisticsCategory.overview, '书籍与收藏摘要'),
+  overviewMoments(_StatisticsCategory.overview, '阅读纪念'),
+  rhythm(_StatisticsCategory.rhythm, '阅读节律'),
+  calendar(_StatisticsCategory.rhythm, '阅读日历'),
+  books(_StatisticsCategory.books, '阅读的广度'),
+  progress(_StatisticsCategory.books, '阅读进度'),
+  collection(_StatisticsCategory.books, '藏书构成'),
+  excerpts(_StatisticsCategory.marks, '摘录与书签'),
+  moments(_StatisticsCategory.marks, '阅读纪念');
+
+  const _ViewModule(this.category, this.label);
+  final _StatisticsCategory category;
+  final String label;
+}
+
 class ReadingStatisticsPage extends StatefulWidget {
   const ReadingStatisticsPage({
     super.key,
@@ -64,9 +81,9 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
       category: ScrollController(),
   };
   final _revealedSections = <String>{};
-  Set<ReadingReportModule> _modules = ReadingReportModule.statisticsValues
-      .toSet();
-  static const _modulesKey = 'reading_statistics_modules_v1';
+  Set<_ViewModule> _modules = _ViewModule.values.toSet();
+  static const _modulesKey = 'reading_statistics_modules_v2';
+  late Future<void> _moduleWrites;
   static const _rangeKey = 'reading_statistics_range_v1';
 
   Widget _section(String id, WidgetBuilder builder) => _StatisticsSection(
@@ -104,24 +121,31 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
       _data.bookmarks + _data.underlines > 0 ||
       _data.analysis.marks.items.isNotEmpty;
 
+  bool _available(_ViewModule module) => switch (module) {
+    _ViewModule.summary => _hasDays || _data.analysis.coverage.hasTimeDetail,
+    _ViewModule.library => _hasCollection || _hasProgress || _hasMarks,
+    _ViewModule.overviewMoments ||
+    _ViewModule.moments => widget.state.readingMoments.moments.isNotEmpty,
+    _ViewModule.rhythm =>
+      _hasDays ||
+          _data.analysis.coverage.hasTimeDetail ||
+          _data.analysis.longestSession != null,
+    _ViewModule.calendar => _hasDays,
+    _ViewModule.books => _hasBreadth || _hasBookAnalysis,
+    _ViewModule.progress => _hasProgress,
+    _ViewModule.collection => _hasCollection,
+    _ViewModule.excerpts => _hasMarks,
+  };
+
+  bool _visible(_ViewModule module) =>
+      _modules.contains(module) && _available(module);
+
   List<_StatisticsCategory> get _categories => [
-    _StatisticsCategory.overview,
-    if ((_modules.contains(ReadingReportModule.rhythm) &&
-            (_hasDays ||
-                _data.analysis.coverage.hasTimeDetail ||
-                _data.analysis.longestSession != null)) ||
-        (_modules.contains(ReadingReportModule.calendar) && _hasDays))
-      _StatisticsCategory.rhythm,
-    if ((_modules.contains(ReadingReportModule.books) &&
-            (_hasBreadth || _hasBookAnalysis)) ||
-        (_modules.contains(ReadingReportModule.progress) && _hasProgress) ||
-        (_modules.contains(ReadingReportModule.collection) && _hasCollection))
-      _StatisticsCategory.books,
-    if ((_modules.contains(ReadingReportModule.excerpts) && _hasMarks) ||
-        widget.state.readingMoments.moments.isNotEmpty)
-      _StatisticsCategory.marks,
-    // Collection controls remain reachable before the first sample.
-    _StatisticsCategory.touch,
+    for (final category in _StatisticsCategory.values)
+      if (category == _StatisticsCategory.overview ||
+          category == _StatisticsCategory.touch ||
+          _modules.any((m) => m.category == category && _available(m)))
+        category,
   ];
 
   void _reconcileCategory() {
@@ -139,12 +163,13 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _bind();
-    _loadModules();
+    _moduleWrites = _loadModules();
   }
 
   Future<void> _loadModules() async {
     final preferences = await SharedPreferences.getInstance();
     final raw = preferences.getStringList(_modulesKey);
+    final legacy = preferences.getStringList('reading_statistics_modules_v1');
     final rangeRecord = preferences.getString(_rangeKey);
     ReadingReportRange? restored;
     if (rangeRecord != null) {
@@ -165,74 +190,106 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
         _snapshot();
       });
     }
-    if (raw != null && mounted) {
+    if (mounted && (raw != null || legacy != null)) {
+      final names =
+          raw ??
+          [...legacy!, 'summary', 'library', 'overviewMoments', 'moments'];
       setState(() {
-        _modules = ReadingReportModule.statisticsValues
-            .where((value) => raw.contains(value.name))
+        _modules = _ViewModule.values
+            .where((m) => names.contains(m.name))
             .toSet();
         _reconcileCategory();
       });
     }
   }
 
-  Future<void> _configure() => showJellySheet<void>(
-    context: context,
-    reduceMotion: widget.state.reduceMotion,
-    builder: (context) => StatefulBuilder(
-      builder: (context, updateSheet) => Padding(
+  Future<void> _configure() async {
+    await _moduleWrites;
+    if (!mounted) return;
+    await showJellySheet<void>(
+      context: context,
+      reduceMotion: widget.state.reduceMotion,
+      builder: (context) => SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(24, 10, 24, 28),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const ArchiveSection(title: '我的统计视图', code: 'DASHBOARD / MODULES'),
-            const SizedBox(height: 18),
-            for (final module in ReadingReportModule.statisticsValues)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: AppText(
-                        module == ReadingReportModule.books
-                            ? '阅读广度与相伴书单'
-                            : module.label,
+            for (final category in _StatisticsCategory.values)
+              if (category != _StatisticsCategory.touch) ...[
+                const SizedBox(height: 16),
+                AppText(category.label, style: _label),
+                for (final module in _ViewModule.values)
+                  if (module.category == category)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: AppText(
+                              _available(module)
+                                  ? module.label
+                                  : '${module.label} · 暂无数据',
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Semantics(
+                            label: '${category.label}，${module.label}',
+                            child: StatefulBuilder(
+                              builder: (row, refresh) => AppControls.toggle(
+                                row,
+                                key: ValueKey(
+                                  'statistics-module-${module.name}',
+                                ),
+                                value: _modules.contains(module),
+                                onChanged: (enabled) async {
+                                  _moduleWrites = _moduleWrites.then(
+                                    (_) => _saveModule(module, enabled),
+                                  );
+                                  await _moduleWrites;
+                                  if (row.mounted) refresh(() {});
+                                },
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 14),
-                    AppControls.toggle(
-                      context,
-                      key: ValueKey('statistics-module-${module.name}'),
-                      value: _modules.contains(module),
-                      onChanged: (enabled) async {
-                        setState(() {
-                          enabled
-                              ? _modules.add(module)
-                              : _modules.remove(module);
-                          _reconcileCategory();
-                        });
-                        updateSheet(() {});
-                        try {
-                          await (await SharedPreferences.getInstance())
-                              .setStringList(
-                                _modulesKey,
-                                _modules.map((value) => value.name).toList(),
-                              );
-                        } catch (_) {
-                          if (context.mounted) {
-                            showNovelFeedback(context, '视图设置未能保存，请重试');
-                          }
-                        }
-                      },
-                    ),
-                  ],
-                ),
-              ),
+              ],
           ],
         ),
       ),
-    ),
-  );
+    );
+  }
+
+  Future<void> _saveModule(_ViewModule module, bool enabled) async {
+    final next = {..._modules};
+    if (enabled) {
+      next.add(module);
+    } else {
+      next.remove(module);
+    }
+    SharedPreferences? prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+      final saved = await prefs.setStringList(
+        _modulesKey,
+        next.map((m) => m.name).toList(),
+      );
+      if (!saved) throw StateError('Statistics view save failed');
+    } catch (_) {
+      // SharedPreferences updates its in-memory cache before the platform write.
+      try {
+        await prefs?.reload();
+      } catch (error) {
+        debugPrint('Statistics preferences reload failed: $error');
+      }
+      if (mounted) showNovelFeedback(context, '视图设置未能保存，请重试');
+      return;
+    }
+    _modules = next;
+    if (mounted) setState(_reconcileCategory);
+  }
 
   void _report() => pushNovelPage<void>(
     context,
@@ -346,7 +403,12 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
       : '近 $_period 天';
 
   Future<void> _chooseRange() async {
-    final selection = await pickReadingPeriod(context, _range, _rangeCaption, widget.state.reduceMotion);
+    final selection = await pickReadingPeriod(
+      context,
+      _range,
+      _rangeCaption,
+      widget.state.reduceMotion,
+    );
     if (!mounted || selection == null) return;
     if (selection == 0) {
       await _customRange();
@@ -564,29 +626,27 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
       case _StatisticsCategory.overview:
         add('overview', _overview);
       case _StatisticsCategory.rhythm:
-        if (_modules.contains(ReadingReportModule.rhythm)) {
+        if (_visible(_ViewModule.rhythm)) {
           add('rhythm', (context) => _rhythm(context, wide: wide));
         }
-        if (_modules.contains(ReadingReportModule.calendar) && _hasDays) {
+        if (_visible(_ViewModule.calendar)) {
           add('calendar', _calendar);
         }
       case _StatisticsCategory.books:
-        if (_modules.contains(ReadingReportModule.books) &&
-            (_hasBreadth || _hasBookAnalysis)) {
+        if (_visible(_ViewModule.books)) {
           add('breadth', _breadth);
         }
-        if (_modules.contains(ReadingReportModule.progress) && _hasProgress) {
+        if (_visible(_ViewModule.progress)) {
           add('progress', _progress);
         }
-        if (_modules.contains(ReadingReportModule.collection) &&
-            _hasCollection) {
+        if (_visible(_ViewModule.collection)) {
           add('collection', (context) => _collection(context, wide: wide));
         }
       case _StatisticsCategory.marks:
-        if (_modules.contains(ReadingReportModule.excerpts) && _hasMarks) {
+        if (_visible(_ViewModule.excerpts)) {
           add('excerpts', _excerpts);
         }
-        if (widget.state.readingMoments.moments.isNotEmpty) {
+        if (_visible(_ViewModule.moments)) {
           add('moments', (_) => _momentsEntry());
         }
       case _StatisticsCategory.touch:
@@ -609,14 +669,18 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
 
   Widget _overview(BuildContext context) {
     final data = _data;
-    final hasContent =
-        _hasDays ||
-        _hasProgress ||
-        _hasCollection ||
-        _hasMarks ||
-        data.analysis.coverage.hasTimeDetail ||
-        widget.state.readingMoments.moments.isNotEmpty;
-    if (!hasContent) {
+    final summary = _visible(_ViewModule.summary);
+    final library = _visible(_ViewModule.library);
+    final moments = _visible(_ViewModule.overviewMoments);
+    if (!summary && !library && !moments) {
+      if (_ViewModule.values.any(
+        (m) => m.category == _StatisticsCategory.overview && _available(m),
+      )) {
+        return GlassTextButton(
+          onPressed: _configure,
+          child: const AppText('在视图中开启总览内容'),
+        );
+      }
       return Padding(
         key: const ValueKey('statistics-empty'),
         padding: const EdgeInsets.symmetric(vertical: 28),
@@ -649,7 +713,7 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
       children: [
         const ArchiveSection(title: '阅读总览', code: 'READING / AT A GLANCE'),
         const SizedBox(height: 20),
-        if (_hasDays || data.analysis.coverage.hasTimeDetail) ...[
+        if (summary) ...[
           AppText(
             _hasDays ? '所选区间 · 阅读时长' : '已测时段 · 阅读时长',
             style: _muted(context),
@@ -678,7 +742,7 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
             ]),
           if (_hasDays) ...[const SizedBox(height: 24), _insight(context)],
         ],
-        if (_hasCollection || _hasProgress || _hasMarks) ...[
+        if (library) ...[
           const SizedBox(height: 30),
           AppText(
             '纸间 · ${_now.year}.${_now.month}.${_now.day}',
@@ -693,10 +757,7 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
               _Metric('保存的记号', '${data.bookmarks + data.underlines}', '条'),
           ]),
         ],
-        if (widget.state.readingMoments.moments.isNotEmpty) ...[
-          const SizedBox(height: 28),
-          _momentsEntry(),
-        ],
+        if (moments) ...[const SizedBox(height: 28), _momentsEntry()],
       ],
     );
   }
@@ -894,7 +955,7 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const ArchiveSection(title: '书页回声', code: 'CURRENT / SAVED EXCERPTS'),
+        const ArchiveSection(title: '摘录与书签', code: 'CURRENT / SAVED EXCERPTS'),
         const SizedBox(height: 18),
         AppText(
           '当前保存 · ${_now.year}.${_now.month}.${_now.day}',
@@ -977,7 +1038,7 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const ArchiveSection(title: '书页足迹', code: '03 / READING & EXCERPTS'),
+        const ArchiveSection(title: '阅读进度', code: '03 / READING & EXCERPTS'),
         if (data.readingBooks > 0) ...[
           const SizedBox(height: 20),
           AppText(
@@ -1094,7 +1155,7 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const ArchiveSection(title: '我的藏书', code: '04 / COLLECTION'),
+        const ArchiveSection(title: '藏书构成', code: '04 / COLLECTION'),
         const SizedBox(height: 20),
         if (wide)
           Row(

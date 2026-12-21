@@ -136,8 +136,12 @@ class _LowPerformancePageState extends State<LowPerformancePage> {
                   key: const ValueKey('performance-light-preset'),
                   onPressed: _saving || !preferences.enabled
                       ? null
-                      : () =>
-                            _save(const PerformancePreferences(enabled: true)),
+                      : () => _save(
+                          PerformancePreferences(
+                            enabled: true,
+                            options: preferences.options,
+                          ),
+                        ),
                   child: const AppText('恢复轻量预设'),
                 ),
               ],
@@ -192,4 +196,99 @@ class _LowPerformancePageState extends State<LowPerformancePage> {
       ],
     ),
   );
+}
+
+class VisualControls extends StatefulWidget {
+  const VisualControls({super.key, required this.state});
+  final LibraryState state;
+  @override
+  State<VisualControls> createState() => _VisualControlsState();
+}
+
+class _VisualControlsState extends State<VisualControls> {
+  bool _saving = false;
+  Future<void> _save(PerformancePreferences value) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await widget.state.setPerformance(value);
+    } catch (_) {
+      if (mounted) showNovelFeedback(context, '视觉设置保存失败，请重试');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final prefs = widget.state.performance;
+    final disabled = _saving || prefs.enabled;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('界面材质', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final mode in SurfaceMode.values)
+              ChoiceChip(
+                label: Text(mode.label),
+                selected: prefs.material == mode,
+                onSelected: disabled
+                    ? null
+                    : (_) => _save(prefs.withMaterial(mode)),
+              ),
+          ],
+        ),
+        Text(
+          prefs.enabled
+              ? '低性能模式已接管视觉效果，退出后恢复下列偏好。'
+              : switch (prefs.material) {
+                  SurfaceMode.liquid => '保留玻璃折射，模糊度用于菜单等浮层。',
+                  SurfaceMode.frosted => '菜单与底栏使用高斯模糊，强度上限为 12。小按钮不额外模糊。',
+                  SurfaceMode.solid => '使用不透明底色，暂停背景和滚动边缘模糊。',
+                },
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text('动效细节'),
+          subtitle: MediaQuery.disableAnimationsOf(context)
+              ? const Text('已减少动态效果')
+              : null,
+          children: [
+            for (final (option, label) in const [
+              (VisualOption.noPress, '按钮与卡片按压缩放'),
+              (VisualOption.quickPress, '快速按压回弹'),
+              (VisualOption.noDockMotion, '导航底栏滑动与伸缩'),
+              (VisualOption.noFlight, '进入书籍时的封面飞入'),
+              (VisualOption.noIcons, '动态图标'),
+              (VisualOption.noEdgeBlur, '滚动边缘模糊'),
+            ])
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: Text(label),
+                value:
+                    prefs.options.contains(option) ==
+                    (option == VisualOption.quickPress),
+                onChanged:
+                    disabled ||
+                        (option == VisualOption.quickPress && !prefs.press) ||
+                        (option == VisualOption.noEdgeBlur &&
+                            prefs.material == SurfaceMode.solid)
+                    ? null
+                    : (v) => _save(
+                        prefs.withOption(
+                          option,
+                          option == VisualOption.quickPress ? v : !v,
+                        ),
+                      ),
+              ),
+          ],
+        ),
+        const Divider(height: 22),
+      ],
+    );
+  }
 }

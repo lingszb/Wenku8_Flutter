@@ -78,6 +78,7 @@ import 'offline_cache.dart' show formatCacheBytes;
 import 'offline_repository.dart';
 import 'offline_widgets.dart';
 import 'low_performance_page.dart';
+import 'performance_preferences.dart';
 import 'frame_rate_settings.dart';
 import 'reader_catalogue.dart';
 import 'reader_chrome.dart';
@@ -1043,6 +1044,10 @@ void openDetail(
         : DetailLoaderPage(novel: novel, state: state, repository: repository),
   )) {
     return;
+  }
+  if (!PerformanceScope.of(context).flight ||
+      MediaQuery.disableAnimationsOf(context)) {
+    coverHeroTag = null;
   }
   unawaited(
     pushNovelPage<void>(
@@ -3276,6 +3281,7 @@ class SettingsPage extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          VisualControls(state: state),
           _glassSettingLabel(context, '模糊度', '${state.glassBlur.round()}'),
           AppControls.slider(
             context,
@@ -6547,6 +6553,38 @@ class _ReaderPageState extends State<ReaderPage>
         _layoutTypeface != _readerFontId) {
       final position = _currentPosition();
       if (position != null) _prepareRestore(position);
+    }
+  }
+
+  void _edgeShortcut(ReaderEdgeAction action) {
+    if (!mounted ||
+        !_ready ||
+        _selection.value ||
+        _catalogueOpen ||
+        _toolsOpen ||
+        _findOpen ||
+        _noteOpen ||
+        _detailsOpen ||
+        _restoring ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    switch (action) {
+      case ReaderEdgeAction.catalogue:
+        unawaited(_catalogue());
+      case ReaderEdgeAction.bookmarks:
+        unawaited(
+          _settings(
+            bookmarks: true,
+            scope: ReaderToolsScope.bookmarks,
+            fromDock: false,
+          ),
+        );
+      case ReaderEdgeAction.night:
+        _toggleNightReading();
+      case ReaderEdgeAction.brightness:
+      case ReaderEdgeAction.off:
+        return;
     }
   }
 
@@ -10207,6 +10245,7 @@ class _ReaderPageState extends State<ReaderPage>
                         key: _readerDockKey,
                         child: LiquidGlass(
                           key: const ValueKey('reader-liquid-dock'),
+                          blur: GlassAppearance.dockBlur(context),
                           radius: DockLayout.heightOf(context) / 2,
                           thickness: 16,
                           padding: const EdgeInsets.symmetric(
@@ -10517,17 +10556,25 @@ class _ReaderPageState extends State<ReaderPage>
             ),
           ),
           if (LocalPlatform.readerAppearance)
-            Positioned(
-              left: 0,
-              width: 20,
-              top: MediaQuery.paddingOf(context).top + 80,
-              bottom: MediaQuery.paddingOf(context).bottom + 116,
-              child: ReaderBrightnessGesture(
-                state: widget.state,
-                onChanged: _applyReaderPreferences,
-                onExitSwipe: null,
+            for (final right in [false, true])
+              Positioned(
+                left: right ? null : MediaQuery.viewPaddingOf(context).left,
+                right: right ? MediaQuery.viewPaddingOf(context).right : null,
+                width: 20,
+                top: MediaQuery.paddingOf(context).top + 80,
+                bottom: MediaQuery.paddingOf(context).bottom + 116,
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: _selection,
+                  builder: (context, selecting, child) =>
+                      IgnorePointer(ignoring: selecting, child: child),
+                  child: ReaderBrightnessGesture(
+                    state: widget.state,
+                    right: right,
+                    onChanged: _applyReaderPreferences,
+                    onShortcut: _edgeShortcut,
+                  ),
+                ),
               ),
-            ),
           _readerScrollInformation(chapter),
           _readerScrollInformation(chapter, footer: true),
           Positioned(top: 0, left: 0, right: 0, child: _readerHeader(context)),
@@ -11332,9 +11379,6 @@ class _ReaderPageState extends State<ReaderPage>
         // The settings surface has fully collapsed before opening the next.
         _toolsOpen = false;
         await _findInChapter();
-      case ReaderOpenListening():
-        _toolsOpen = false;
-        await _settings(scope: ReaderToolsScope.listening, fromDock: false);
       case ReaderStartAutoScroll():
         _toolsOpen = false;
         _startAutoScroll();

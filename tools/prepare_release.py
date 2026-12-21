@@ -8,11 +8,11 @@ import re
 
 
 def metadata(root: Path, tag: str | None = None) -> tuple[str, int, str]:
-    version = re.search(r"^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$",
+    version = re.search(r"^version:\s*(\d+\.\d+\.\d+(?:-beta)?)\+(\d+)\s*$",
                         (root / "pubspec.yaml").read_text(), re.M)
     if version is None or not 0 < int(version[2]) < 2100000000:
         raise ValueError("pubspec.yaml needs a semantic version and a positive Android build number")
-    name, build = version[1], int(version[2])
+    name, build = version[1].replace("-beta", "B"), int(version[2])
     dart = (root / "lib/updates/app_updates.dart").read_text()
     app_version = re.search(r"const currentAppVersion\s*=\s*'([^']+)'", dart)
     app_build = re.search(r"const currentAppBuild\s*=\s*(\d+)", dart)
