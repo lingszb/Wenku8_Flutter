@@ -13,7 +13,7 @@ export 'current_release_content.dart'
 
 const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
-  defaultValue: 'lingszb/Wenku8_Flutter',
+  defaultValue: 'lingszb/zhijian',
 );
 const currentAppVersion = '0.1.5';
 const currentAppBuild = 10;
