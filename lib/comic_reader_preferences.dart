@@ -56,6 +56,25 @@ enum ComicImageFit {
   }
 }
 
+/// How a wide two-page spread is presented in paged modes. The original
+/// bytes are never re-encoded; split halves are pure viewport clips.
+enum ComicSpreadMode {
+  fit('完整缩放'),
+  splitRtl('右→左拆分'),
+  splitLtr('左→右拆分');
+
+  const ComicSpreadMode(this.label);
+  final String label;
+
+  static ComicSpreadMode? parse(Object? value) {
+    if (value is! String) return null;
+    for (final mode in values) {
+      if (mode.name == value) return mode;
+    }
+    return null;
+  }
+}
+
 const comicReaderPreferencesKey = 'comicReaderPreferences.v1';
 
 /// Device-wide comic reading preferences. Missing, malformed or unknown
@@ -68,23 +87,35 @@ class ComicReaderPreferences {
     this.backgroundColor = ComicBackgroundColor.black,
     this.imageFit = ComicImageFit.contain,
     this.invertTapZones = false,
+    this.spreadMode = ComicSpreadMode.fit,
+    this.cropBorders = false,
+    this.loupeEnabled = true,
   });
 
   final ComicReadingMode mode;
   final ComicBackgroundColor backgroundColor;
   final ComicImageFit imageFit;
   final bool invertTapZones;
+  final ComicSpreadMode spreadMode;
+  final bool cropBorders;
+  final bool loupeEnabled;
 
   ComicReaderPreferences copyWith({
     ComicReadingMode? mode,
     ComicBackgroundColor? backgroundColor,
     ComicImageFit? imageFit,
     bool? invertTapZones,
+    ComicSpreadMode? spreadMode,
+    bool? cropBorders,
+    bool? loupeEnabled,
   }) => ComicReaderPreferences(
     mode: mode ?? this.mode,
     backgroundColor: backgroundColor ?? this.backgroundColor,
     imageFit: imageFit ?? this.imageFit,
     invertTapZones: invertTapZones ?? this.invertTapZones,
+    spreadMode: spreadMode ?? this.spreadMode,
+    cropBorders: cropBorders ?? this.cropBorders,
+    loupeEnabled: loupeEnabled ?? this.loupeEnabled,
   );
 
   Map<String, Object> toJson() => {
@@ -92,6 +123,9 @@ class ComicReaderPreferences {
     'backgroundColor': backgroundColor.name,
     'imageFit': imageFit.name,
     'invertTapZones': invertTapZones,
+    'spreadMode': spreadMode.name,
+    'cropBorders': cropBorders,
+    'loupeEnabled': loupeEnabled,
   };
 
   factory ComicReaderPreferences.fromJson(Object? value) {
@@ -103,6 +137,10 @@ class ComicReaderPreferences {
           ComicBackgroundColor.black,
       imageFit: ComicImageFit.parse(value['imageFit']) ?? ComicImageFit.contain,
       invertTapZones: value['invertTapZones'] == true,
+      spreadMode:
+          ComicSpreadMode.parse(value['spreadMode']) ?? ComicSpreadMode.fit,
+      cropBorders: value['cropBorders'] == true,
+      loupeEnabled: value['loupeEnabled'] != false,
     );
   }
 
@@ -123,15 +161,26 @@ class ComicReaderPreferences {
       other.mode == mode &&
       other.backgroundColor == backgroundColor &&
       other.imageFit == imageFit &&
-      other.invertTapZones == invertTapZones;
+      other.invertTapZones == invertTapZones &&
+      other.spreadMode == spreadMode &&
+      other.cropBorders == cropBorders &&
+      other.loupeEnabled == loupeEnabled;
 
   @override
-  int get hashCode =>
-      Object.hash(mode, backgroundColor, imageFit, invertTapZones);
+  int get hashCode => Object.hash(
+    mode,
+    backgroundColor,
+    imageFit,
+    invertTapZones,
+    spreadMode,
+    cropBorders,
+    loupeEnabled,
+  );
 
   @override
   String toString() =>
       'ComicReaderPreferences(mode: ${mode.name}, '
       'backgroundColor: ${backgroundColor.name}, imageFit: ${imageFit.name}, '
-      'invertTapZones: $invertTapZones)';
+      'invertTapZones: $invertTapZones, spreadMode: ${spreadMode.name}, '
+      'cropBorders: $cropBorders, loupeEnabled: $loupeEnabled)';
 }
