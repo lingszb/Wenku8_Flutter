@@ -342,6 +342,9 @@ lib/bookshelf_scope.dart
 lib/canvas_halftone.dart
 lib/catalog.dart
 lib/comic_detection.dart
+lib/comic_reader_pages.dart
+lib/comic_reader_preferences.dart
+lib/comic_reader_view.dart
 lib/comic_ui.dart
 lib/cloud_book_sync_panel.dart
 lib/cloud_library_page.dart
@@ -883,4 +886,5 @@ test/shelf_trace_test.dart
 test/reading_report_test.dart
 docs/FEATURE_AUDIT.md
 test/comic_detection_test.dart
+test/comic_reader_test.dart
 test/comic_ui_test.dart

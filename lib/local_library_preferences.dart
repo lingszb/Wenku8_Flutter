@@ -16,6 +16,7 @@ import 'book_shelf_content_preferences.dart';
 import 'book_tag_catalog.dart';
 import 'local_book_series.dart';
 import 'comic_detection.dart';
+import 'comic_reader_preferences.dart';
 
 enum LocalLibraryView { shelf, list, grid, shelfGrid }
 
@@ -124,6 +125,8 @@ class LocalLibraryPreferences extends ChangeNotifier {
   final Map<int, Map<String, dynamic>> _assignments = {};
   final Map<int, ComicModeOverride> _comicModes = {};
   ComicDetectionThresholds comicThresholds = const ComicDetectionThresholds();
+  ComicReaderPreferences comicReaderPreferences =
+      const ComicReaderPreferences();
   final _assignmentRevisions = <int, int>{};
   int _nextAssignmentRevision = 0;
   int _clock = 0;
@@ -173,6 +176,10 @@ class LocalLibraryPreferences extends ChangeNotifier {
     final stored = preferences.get(comicThresholdsPreferenceKey);
     comicThresholds = ComicDetectionThresholds.decode(
       stored is String ? stored : null,
+    );
+    final storedReader = preferences.get(comicReaderPreferencesKey);
+    comicReaderPreferences = ComicReaderPreferences.decode(
+      storedReader is String ? storedReader : null,
     );
     _comicModes.clear();
     for (final key in preferences.getKeys()) {
@@ -618,6 +625,21 @@ class LocalLibraryPreferences extends ChangeNotifier {
       if (!_disposed) notifyListeners();
     });
   }
+
+  /// Device-wide comic reading preferences (direction, background, fit and
+  /// tap zones). Stored next to the existing comic settings; older records
+  /// without the key decode to defaults.
+  Future<void> setComicReaderPreferences(ComicReaderPreferences value) =>
+      _organize(() async {
+        if (!await preferences.setString(
+          comicReaderPreferencesKey,
+          value.encode(),
+        )) {
+          throw const FormatException('漫画阅读设置保存失败');
+        }
+        comicReaderPreferences = value;
+        if (!_disposed) notifyListeners();
+      });
 
   Future<void> setComicModeOverride(int bookId, ComicModeOverride value) =>
       _organize(() async {
