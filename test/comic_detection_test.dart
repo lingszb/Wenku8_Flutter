@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wenku8_flutter/catalog.dart';
 import 'package:wenku8_flutter/comic_detection.dart';
+import 'package:wenku8_flutter/comic_reader_preferences.dart';
 import 'package:wenku8_flutter/epub_rich_text.dart';
 import 'package:wenku8_flutter/library_backup.dart';
 import 'package:wenku8_flutter/library_state.dart';
@@ -641,6 +642,77 @@ void main() {
         }),
         throwsFormatException,
       );
+    },
+  );
+
+  test(
+    'manual backup round-trips all comic preferences only on opt-in',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final source = LibraryState(await SharedPreferences.getInstance());
+      addTearDown(source.dispose);
+      const reader = ComicReaderPreferences(
+        mode: ComicReadingMode.ltr,
+        backgroundColor: ComicBackgroundColor.milk,
+        imageFit: ComicImageFit.fitWidth,
+        invertTapZones: true,
+        spreadMode: ComicSpreadMode.splitLtr,
+        cropBorders: true,
+        loupeEnabled: false,
+      );
+      await source.organization.setComicReaderPreferences(reader);
+      await source.organization.setComicThresholds(
+        const ComicDetectionThresholds(minImageRatio: 0.82),
+      );
+      await source.organization.setComicModeOverride(
+        42,
+        ComicModeOverride.comic,
+      );
+      final backup = await LibraryBackup.parse(
+        await (await source.createBackup()).encode(),
+      );
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final target = LibraryState(prefs);
+      addTearDown(target.dispose);
+      final org = target.organization;
+      await target.restoreBackup(backup);
+      expect(org.comicReaderPreferences, const ComicReaderPreferences());
+      expect(org.comicModeOverride(42), ComicModeOverride.auto);
+      await target.restoreBackup(backup, importPreferences: true);
+      expect(org.comicReaderPreferences, reader);
+      expect(org.comicModeOverride(42), ComicModeOverride.comic);
+      expect(org.comicThresholds.minImageRatio, 0.82);
+      final reloaded = LibraryState(prefs);
+      addTearDown(reloaded.dispose);
+      expect(reloaded.organization.comicReaderPreferences, reader);
+      await target.restoreBackup(
+        await LibraryBackup.fromRecords({}),
+        importPreferences: true,
+      );
+      expect(org.comicReaderPreferences, reader);
+    },
+  );
+
+  test(
+    'comic backup accepts partial preferences and rejects corrupt fields',
+    () async {
+      await LibraryBackup.fromRecords({
+        comicReaderPreferencesKey: '{"mode":"ltr"}',
+      });
+      for (final invalid in [
+        '{',
+        '[]',
+        '{}',
+        '{"mode":"bad"}',
+        '{"cropBorders":1}',
+        '{"unknown":null}',
+      ]) {
+        await expectLater(
+          LibraryBackup.fromRecords({comicReaderPreferencesKey: invalid}),
+          throwsFormatException,
+        );
+      }
     },
   );
 

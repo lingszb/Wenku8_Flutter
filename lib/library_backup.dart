@@ -28,6 +28,7 @@ import 'reader_content.dart' show validReaderIllustrationUrl;
 import 'reading_activity.dart';
 import 'reading_moments.dart';
 import 'comic_detection.dart';
+import 'comic_reader_preferences.dart';
 
 final backupPreferenceKeys = <String>{
   'theme',
@@ -74,6 +75,7 @@ final backupPreferenceKeys = <String>{
   'localTxtEncoding',
   LocalImportOptions.preferenceKey,
   comicThresholdsPreferenceKey,
+  comicReaderPreferencesKey,
   PerformancePreferences.modeKey,
   ...VisualOption.values.map((option) => option.key),
   ...PerformanceEffect.values.map((effect) => effect.preferenceKey),
@@ -304,6 +306,7 @@ Map<String, Object> _validateRecords(Map<String, dynamic> input) {
         LocalImportOptions.preferenceKey => _validLocalImportOptions(value),
         comicThresholdsPreferenceKey =>
           value is String && ComicDetectionThresholds.tryParse(value) != null,
+        comicReaderPreferencesKey => _validComicReaderPreferences(value),
         'readerFontSize' => _number(
           value,
           minimumReaderFontSize,
@@ -501,6 +504,18 @@ bool _validLocalImportOptions(Object? value) {
   } on FormatException {
     return false;
   }
+}
+
+bool _validComicReaderPreferences(Object? value) {
+  if (value is! String) return false;
+  final record = jsonDecode(value);
+  if (record is! Map<String, dynamic> || record.isEmpty) return false;
+  // Accept partial legacy records, but never silently default corrupt fields.
+  final canonical = ComicReaderPreferences.fromJson(record).toJson();
+  return record.entries.every(
+    (entry) =>
+        canonical.containsKey(entry.key) && canonical[entry.key] == entry.value,
+  );
 }
 
 bool _validReaderPreferences(Object? value) {

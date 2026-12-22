@@ -36,7 +36,12 @@ import 'reader_content.dart' show validReaderIllustrationUrl;
 import 'reader_annotation_range.dart';
 import 'reading_activity.dart';
 import 'reading_moments.dart';
-import 'comic_detection.dart' show comicModePreferencePrefix;
+import 'comic_detection.dart'
+    show
+        comicModePreferencePrefix,
+        comicThresholdsPreferenceKey,
+        encodeComicModePreference;
+import 'comic_reader_preferences.dart' show comicReaderPreferencesKey;
 export 'reading_entry.dart';
 
 enum ReadingJumpReminderScope { book, chapter }
@@ -3883,6 +3888,14 @@ class LibraryState extends ChangeNotifier {
     ],
     'combinedShelf': _combinedShelf,
     'localTxtEncoding': organization.encoding,
+    if (_prefs.containsKey(comicThresholdsPreferenceKey))
+      comicThresholdsPreferenceKey: organization.comicThresholds.encode(),
+    if (_prefs.containsKey(comicReaderPreferencesKey))
+      comicReaderPreferencesKey: organization.comicReaderPreferences.encode(),
+    for (final entry in organization.comicModeOverrides.entries)
+      '$comicModePreferencePrefix${entry.key}': encodeComicModePreference(
+        entry.value,
+      ),
     if (_prefs.containsKey(LocalImportOptions.preferenceKey))
       LocalImportOptions.preferenceKey: organization.importOptions.encode(),
     for (final entry in _added.entries) 'shelf_added_${entry.key}': entry.value,

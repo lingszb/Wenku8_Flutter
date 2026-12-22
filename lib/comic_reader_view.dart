@@ -164,11 +164,24 @@ class ComicReaderState extends State<ComicReaderView> {
   final _viewportKey = GlobalKey();
 
   /// Encoded bytes of loaded pages, shared with the loupe without reloading.
-  final _loadedBytes = <int, Uint8List>{};
+  // A split page can have two mounted halves. Track each surface separately
+  // so disposing one never drops the other half's loupe or retains old pages.
+  final _loadedBytes = <Object, ({int index, Uint8List bytes})>{};
+
+  Uint8List? _bytesFor(int index) {
+    for (final page in _loadedBytes.values) {
+      if (page.index == index) return page.bytes;
+    }
+    return null;
+  }
+
   final _cropRequests = <String>{};
 
   /// Index of the page currently shown.
   int get currentIndex => _index;
+
+  @visibleForTesting
+  int get loadedSurfaceCount => _loadedBytes.length;
 
   /// Current virtual display slot.
   ComicDisplaySlot get currentSlot => _slot < _slots.length
@@ -330,14 +343,14 @@ class ComicReaderState extends State<ComicReaderView> {
   /// detection also runs in the background. Neither blocks the first frame:
   /// the page renders whole until the result is known, and failures keep the
   /// full page.
-  void _handlePageBytes(int index, Uint8List? bytes) {
+  void _handlePageBytes(Object owner, int index, Uint8List? bytes) {
     if (!mounted) return;
     if (bytes == null) {
-      _loadedBytes.remove(index);
+      _loadedBytes.remove(owner);
       return;
     }
-    final firstLoad = _loadedBytes[index] == null;
-    _loadedBytes[index] = bytes;
+    final firstLoad = _bytesFor(index) == null;
+    _loadedBytes[owner] = (index: index, bytes: bytes);
     if (widget.sizeResolver != null) {
       if (firstLoad && widget.preferences.cropBorders) setState(() {});
       return;
@@ -1023,7 +1036,7 @@ class ComicReaderState extends State<ComicReaderView> {
             final page = widget.pages[index]!;
             final current = slotIndex == _slot;
             final split = slot.half != ComicSpreadHalf.full;
-            final crop = _cropFor(page.url, _loadedBytes[index]);
+            final crop = _cropFor(page.url, _bytesFor(index));
             return _ComicZoomable(
               key: ValueKey(
                 split
@@ -1083,9 +1096,14 @@ class ComicReaderState extends State<ComicReaderView> {
           itemBuilder: (context, index) {
             final page = widget.pages[index]!;
             final current = index == _index;
-            final crop = _cropFor(page.url, _loadedBytes[index]);
-            return KeyedSubtree(
+            final crop = _cropFor(page.url, _bytesFor(index));
+            // Keep the scroll extent stable while recycled pages load or fail.
+            final size = _imageSizeFor(page.url);
+            return SizedBox(
               key: _listKeys.putIfAbsent(index, GlobalKey.new),
+              height: fitWidth && size != null && size.width > 0
+                  ? width * size.height / size.width
+                  : height,
               child: _ComicZoomable(
                 key: ValueKey('comic-zoom-$index'),
                 resetToken:
@@ -1157,8 +1175,7 @@ class ComicReaderState extends State<ComicReaderView> {
     crop: crop,
     half: half,
     sizeHint: _imageSizeFor(url),
-    onBytes: (loaded) => _handlePageBytes(index, loaded),
-    releaseBytesOnDispose: _vertical,
+    onBytes: (owner, loaded) => _handlePageBytes(owner, index, loaded),
   );
 
   /// Loupe content reuses the page bytes already loaded for [index]; returns
@@ -1175,7 +1192,7 @@ class ComicReaderState extends State<ComicReaderView> {
     double? width,
     double? height,
   }) {
-    final bytes = _loadedBytes[index];
+    final bytes = _bytesFor(index);
     if (bytes == null) return null;
     return _ComicPageSurface(
       url: url,
@@ -1922,7 +1939,6 @@ class _ComicPageImage extends StatefulWidget {
     this.crop,
     this.half = ComicSpreadHalf.full,
     this.sizeHint,
-    this.releaseBytesOnDispose = false,
   });
 
   final String url;
@@ -1949,25 +1965,17 @@ class _ComicPageImage extends StatefulWidget {
 
   /// Called with loaded bytes (null after a reset) so the reader can inspect
   /// page sizes and border crops once per URL.
-  final ValueChanged<Uint8List?> onBytes;
-
-  /// Drops the reader's reference to this page's bytes when the item is
-  /// disposed (vertical lists recycle off-screen items).
-  final bool releaseBytesOnDispose;
+  final void Function(Object owner, Uint8List? bytes) onBytes;
 
   @override
   State<_ComicPageImage> createState() => _ComicPageImageState();
 }
 
-class _ComicPageImageState extends State<_ComicPageImage>
-    with AutomaticKeepAliveClientMixin {
+class _ComicPageImageState extends State<_ComicPageImage> {
   Uint8List? _bytes;
   Object? _error;
   bool _loading = true;
   int _generation = 0;
-
-  @override
-  bool get wantKeepAlive => true;
 
   @override
   void initState() {
@@ -1984,16 +1992,13 @@ class _ComicPageImageState extends State<_ComicPageImage>
   @override
   void dispose() {
     _generation++;
-    if (widget.releaseBytesOnDispose && _bytes != null) {
-      final onBytes = widget.onBytes;
-      scheduleMicrotask(() => onBytes(null));
-    }
+    widget.onBytes(this, null);
     super.dispose();
   }
 
   Future<void> _load({bool notify = true}) async {
     final generation = ++_generation;
-    final hadBytes = _bytes != null;
+    if (_bytes != null) widget.onBytes(this, null);
     void reset() {
       _loading = true;
       _error = null;
@@ -2005,18 +2010,16 @@ class _ComicPageImageState extends State<_ComicPageImage>
     } else {
       reset();
     }
-    if (hadBytes) widget.onBytes(null);
     try {
       final bytes = await widget.loadBytes(widget.url);
       if (!mounted || generation != _generation) return;
-      widget.onBytes(bytes);
+      widget.onBytes(this, bytes);
       setState(() {
         _bytes = bytes;
         _loading = false;
       });
     } catch (error) {
       if (!mounted || generation != _generation) return;
-      if (hadBytes) widget.onBytes(null);
       setState(() {
         _error = error;
         _loading = false;
@@ -2031,7 +2034,6 @@ class _ComicPageImageState extends State<_ComicPageImage>
 
   @override
   Widget build(BuildContext context) {
-    super.build(context);
     if (_error != null) {
       return _ComicPageFailure(
         key: const ValueKey('comic-page-failed'),

@@ -164,6 +164,10 @@ void main() {
         );
         // Back-fill to existing save coordinate format.
         final coord = sequence.saveCoordinate(2)!;
+        expect(coord.pageIndex, 0);
+        expect(coord.pageCount, 1);
+        expect(sequence.saveCoordinate(1)!.pageIndex, 1);
+        expect(sequence.saveCoordinate(1)!.pageCount, 2);
         expect(coord.chapterIndex, 1);
         expect(coord.chapterId, 32);
         expect(coord.paragraph, 0);
@@ -185,6 +189,7 @@ void main() {
       );
       expect(sequence.length, 1);
       expect(sequence.pages.single.chapterId, 42);
+      expect(sequence.unreadableChapters, 1);
     });
   });
 
@@ -316,6 +321,35 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
     }
+
+    testWidgets('paged reader releases surfaces outside the viewport', (
+      tester,
+    ) async {
+      sequence = ComicPageSequence([
+        for (var i = 0; i < 65; i++)
+          ComicReaderPage(
+            url: _localUrl(i + 1),
+            chapterIndex: 0,
+            chapterId: 91,
+            paragraph: i,
+          ),
+      ]);
+      await pumpView(tester);
+      final reader = tester.state<ComicReaderState>(
+        find.byType(ComicReaderView),
+      );
+      for (var i = 0; i < 64; i++) {
+        await tapRegion(tester, ComicTapRegion.left);
+        expect(reader.loadedSurfaceCount, inInclusiveRange(1, 3));
+      }
+      expect(reported.last, 64);
+      expect(
+        find.byKey(const ValueKey('comic-zoom-0'), skipOffstage: false),
+        findsNothing,
+      );
+      await tapRegion(tester, ComicTapRegion.right);
+      expect(reported.last, 63);
+    });
 
     test('tap zone mapping follows RTL/LTR and invert', () {
       expect(
@@ -665,6 +699,7 @@ void main() {
       bool localBook = true,
       Future<bool> Function(int bookId)? comicDetector,
       bool showChrome = false,
+      ReaderBookmark? initialBookmark,
       ComicReaderPreferences? comicPrefs,
     }) async {
       SharedPreferences.setMockInitialValues({});
@@ -717,6 +752,7 @@ void main() {
             repository: repo,
             initialChapter: 0,
             comicDetectionForTest: comicDetector,
+            initialBookmark: initialBookmark,
           ),
         ),
       );
@@ -919,6 +955,50 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets(
+      'switching back to comics keeps the page after a bookmark jump',
+      (tester) async {
+        await boot(
+          tester,
+          book: routingBook([chapter(0), chapter(1), chapter(2)]),
+          override: ComicModeOverride.comic,
+          bodies: imageBodies(3),
+          showChrome: true,
+          initialBookmark: const ReaderBookmark(
+            id: 'first',
+            chapterTitle: '第一页',
+            position: ReadingPosition(
+              chapter: 0,
+              chapterId: 500,
+              offset: 0,
+              fraction: 0,
+              fontSize: 16,
+              width: 390,
+              updatedAt: 1,
+              paragraphIndex: 0,
+            ),
+          ),
+        );
+        await tester.tapAt(const Offset(65, 422));
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+        expect(state.positionFor(comicBookId)!.chapterId, 501);
+        await tester.tapAt(const Offset(195, 422));
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('comic-switch-novel')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('reader-comic-entry')));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .state<ComicReaderState>(find.byType(ComicReaderView))
+              .currentIndex,
+          1,
+        );
+      },
+    );
+
     testWidgets('switch to novel persists the override and restores chapter', (
       tester,
     ) async {
@@ -951,6 +1031,51 @@ void main() {
       expect(state.positionFor(comicBookId)!.chapterId, 501);
       expect(tester.takeException(), isNull);
     });
+
+    const damaged = 'image\n\n<!--reader-rich-v1:!!!-->';
+
+    testWidgets('all damaged chapters can be retried at the saved chapter', (
+      tester,
+    ) async {
+      final bodies = {500: damaged, 501: damaged};
+      await boot(
+        tester,
+        book: routingBook([chapter(0), chapter(1)]),
+        override: ComicModeOverride.comic,
+        bodies: bodies,
+        seedPosition: (chapter: 1, paragraph: 0),
+      );
+      expect(find.text('漫画页面读取失败'), findsOneWidget);
+      bodies.addAll(imageBodies(2));
+      await tester.tap(find.byKey(const ValueKey('comic-pages-retry')));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .state<ComicReaderState>(find.byType(ComicReaderView))
+            .currentIndex,
+        1,
+      );
+    });
+
+    testWidgets(
+      'a damaged middle chapter warns and keeps the previous anchor',
+      (tester) async {
+        await boot(
+          tester,
+          book: routingBook([chapter(0), chapter(1), chapter(2)]),
+          override: ComicModeOverride.comic,
+          bodies: {...imageBodies(3), 501: damaged},
+          seedPosition: (chapter: 1, paragraph: 0),
+        );
+        expect(find.text('有 1 个章节读取失败，已跳过'), findsOneWidget);
+        final view = tester.widget<ComicReaderView>(
+          find.byType(ComicReaderView),
+        );
+        expect(view.pages.length, 2);
+        expect(view.initialIndex, 0);
+        expect(state.positionFor(comicBookId)!.chapterId, 501);
+      },
+    );
 
     testWidgets('failed comic page load uses readable ink on light canvas', (
       tester,

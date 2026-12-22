@@ -5905,15 +5905,20 @@ class _ReaderPageState extends State<ReaderPage>
     final chapter = _chapter;
     _volumeTimer = Timer(const Duration(seconds: 1), () {
       final content = _currentContent;
-      if (!mounted || !_verifiedEligible || !_readingActivity.active ||
-          content == null || chapter != _chapter) return;
+      if (!mounted ||
+          !_verifiedEligible ||
+          !_readingActivity.active ||
+          content == null ||
+          chapter != _chapter)
+        return;
       void record(Iterable<(int, int, int)> ranges) {
         var count = 0;
         var fresh = false;
         for (final (index, from, until) in ranges) {
           if (index < 0 || index >= content.paragraphs.length) continue;
           final text = content.paragraphs[index];
-          final image = readerIllustrationUrl(text) != null || text.trim() == '[插图]';
+          final image =
+              readerIllustrationUrl(text) != null || text.trim() == '[插图]';
           final end = image ? 1 : until.clamp(0, text.length);
           final start = image ? 0 : from.clamp(0, end);
           if (start >= end) continue;
@@ -5922,8 +5927,14 @@ class _ReaderPageState extends State<ReaderPage>
           void add(int limit) {
             if (limit <= cursor) return;
             fresh = true;
-            if (!image) count += text.substring(cursor, limit).replaceAll(RegExp(r'\s+'), '').runes.length;
+            if (!image)
+              count += text
+                  .substring(cursor, limit)
+                  .replaceAll(RegExp(r'\s+'), '')
+                  .runes
+                  .length;
           }
+
           for (final (lo, hi) in spans) {
             if (lo >= end) break;
             add(math.min(end, lo));
@@ -5942,13 +5953,24 @@ class _ReaderPageState extends State<ReaderPage>
         }
         if (fresh) _readingActivity.recordVisiblePage(count);
       }
+
       if (_paginated) {
         for (final leaf in _paged.visibleLeaves) {
-          record(leaf.fragments.where((f) => !f.rule).map((f) => (f.paragraph, f.start, f.end)));
+          record(
+            leaf.fragments
+                .where((f) => !f.rule)
+                .map((f) => (f.paragraph, f.start, f.end)),
+          );
         }
-      } else if (_scroll.hasClients && !_scroll.position.isScrollingNotifier.value) {
-        record(_paragraphRegistry.visibleRanges(_scroll.offset + _readingInset,
-            _scroll.offset + _scroll.position.viewportDimension, content));
+      } else if (_scroll.hasClients &&
+          !_scroll.position.isScrollingNotifier.value) {
+        record(
+          _paragraphRegistry.visibleRanges(
+            _scroll.offset + _readingInset,
+            _scroll.offset + _scroll.position.viewportDimension,
+            content,
+          ),
+        );
       }
     });
   }
@@ -6075,23 +6097,30 @@ class _ReaderPageState extends State<ReaderPage>
         novel: _sourceBook,
       );
       if (!mounted || generation != _comicSession) return;
-      final bookmark = widget.initialBookmark?.position;
-      final targetChapter = bookmark != null && bookmark.chapterId > 0
-          ? bookmark.chapterId
-          : _comicTargetChapterId;
-      final targetParagraph = bookmark != null
-          ? bookmark.paragraphIndex ?? 0
-          : _comicTargetParagraph;
+      if (sequence.unreadableChapters > 0) {
+        if (sequence.isEmpty) {
+          throw const FormatException('漫画页面读取失败');
+        }
+        showNovelFeedback(
+          context,
+          '有 ${sequence.unreadableChapters} 个章节读取失败，已跳过',
+        );
+      }
       final resolved = sequence.indexFor(
-        chapterId: targetChapter,
-        paragraph: targetParagraph,
+        chapterId: _comicTargetChapterId,
+        paragraph: _comicTargetParagraph,
         chapterIndex: _sourceBook.chapters.indexWhere(
-          (c) => c.id == targetChapter,
+          (c) => c.id == _comicTargetChapterId,
         ),
       );
       setState(() {
         _comicPages = sequence;
         _comicPageIndex = resolved ?? 0;
+        if (sequence[_comicPageIndex] case final page?) {
+          _comicTargetChapterId = page.chapterId;
+          _comicTargetParagraph = page.paragraph;
+          _chapter = page.chapterIndex;
+        }
         _comicPagesLoading = false;
         _comicPagesError = null;
       });
@@ -6119,13 +6148,8 @@ class _ReaderPageState extends State<ReaderPage>
     // Position of this page inside its chapter (0-based); comic mode never
     // loads `_currentContent`, so the chapter page, not paragraph text, is
     // the progress within the chapter.
-    var positionInChapter = 0;
-    var pagesInChapter = 0;
-    for (final page in sequence.pages) {
-      if (page.chapterId != coordinate.chapterId) continue;
-      if (page.paragraph < coordinate.paragraph) positionInChapter++;
-      pagesInChapter++;
-    }
+    final positionInChapter = coordinate.pageIndex;
+    final pagesInChapter = coordinate.pageCount;
     final offset = pagesInChapter > 1
         ? positionInChapter / (pagesInChapter - 1)
         : 0.0;
@@ -6141,7 +6165,9 @@ class _ReaderPageState extends State<ReaderPage>
             chapterPage: positionInChapter + 1,
             chapterPages: pagesInChapter,
           )
-          .catchError((Object _) {}),
+          .catchError((Object _) {
+            if (mounted) showNovelFeedback(context, '漫画阅读进度保存失败');
+          }),
     );
   }
 
@@ -6217,9 +6243,15 @@ class _ReaderPageState extends State<ReaderPage>
   void _comicPrefsChanged(ComicReaderPreferences next) {
     setState(() => _comicReaderPrefs = next);
     unawaited(
-      widget.state.organization
-          .setComicReaderPreferences(next)
-          .catchError((Object _) {}),
+      widget.state.organization.setComicReaderPreferences(next).catchError((
+        Object _,
+      ) {
+        if (!mounted || !identical(_comicReaderPrefs, next)) return;
+        setState(() {
+          _comicReaderPrefs = widget.state.organization.comicReaderPreferences;
+        });
+        showNovelFeedback(context, '漫画阅读设置保存失败，请重试');
+      }),
     );
   }
 
@@ -6236,25 +6268,17 @@ class _ReaderPageState extends State<ReaderPage>
     if (chapter < 0) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final saved = widget.state.positionFor(_sourceBook.id);
-      final matches =
-          saved != null &&
-          saved.chapterId == chapterId &&
-          (saved.paragraphIndex ?? 0) == paragraph;
-      final target = matches
-          ? ReadingPosition(
-              chapter: chapter,
-              chapterId: chapterId,
-              offset: 0,
-              fraction: 0,
-              fontSize: _fontSize,
-              lineHeight: _lineHeight,
-              width: MediaQuery.sizeOf(context).width,
-              updatedAt: saved.updatedAt,
-              paragraphIndex: paragraph,
-              textOffset: null,
-            )
-          : null;
+      final target = ReadingPosition(
+        chapter: chapter,
+        chapterId: chapterId,
+        offset: 0,
+        fraction: 0,
+        fontSize: _fontSize,
+        lineHeight: _lineHeight,
+        width: MediaQuery.sizeOf(context).width,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+        paragraphIndex: paragraph,
+      );
       _go(chapter, position: target);
     });
   }
@@ -6268,11 +6292,12 @@ class _ReaderPageState extends State<ReaderPage>
   void _enterComicFromText() {
     // Flush the current text anchor synchronously so the comic view opens at
     // the same chapter / paragraph.
+    final visible = _currentPosition();
     _savePosition(notify: false);
     _comicTargetChapterId = _sourceBook.chapters.isEmpty
         ? 0
         : _sourceBook.chapters[_chapter].id;
-    final position = widget.state.positionFor(_sourceBook.id);
+    final position = visible ?? widget.state.positionFor(_sourceBook.id);
     _comicTargetParagraph =
         position != null &&
             position.chapter == _chapter &&
@@ -6281,11 +6306,11 @@ class _ReaderPageState extends State<ReaderPage>
         : 0;
     setState(() => _comicMode = true);
     unawaited(_persistComicOverride(ComicModeOverride.comic));
-    _startComicPages(seed: true);
+    _startComicPages();
   }
 
   void _retryComicPages() {
-    _startComicPages(seed: true);
+    _startComicPages();
     setState(() {});
   }
 
@@ -8501,7 +8526,7 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   void _savePosition({bool notify = true, bool finalSave = false}) {
-    if (_jumpDecisionOpen) return;
+    if (_comicMode || _jumpDecisionOpen) return;
     if (_returningToChapter != null) {
       if (_chapter != _returningToChapter || !_ready || _restoring) return;
       _returningToChapter = null;
@@ -8768,10 +8793,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   double _readerHeaderTop(BuildContext context) {
     final safe = MediaQuery.viewPaddingOf(context).top;
-    return math.max(
-      0.0,
-      safe + _chromeStatusInset(context) - 6,
-    );
+    return math.max(0.0, safe + _chromeStatusInset(context) - 6);
   }
 
   Widget _pagedLeaf(
@@ -11157,8 +11179,7 @@ class _ReaderPageState extends State<ReaderPage>
                 MediaQuery.paddingOf(context).left,
                 0,
                 MediaQuery.paddingOf(context).right,
-                readerDockBottomPadding(context) -
-                    0.0,
+                readerDockBottomPadding(context) - 0.0,
               ),
               child: Padding(
                 key: const ValueKey('reader-chrome-dock'),
@@ -11545,9 +11566,7 @@ class _ReaderPageState extends State<ReaderPage>
                         12,
                         0,
                         chapter + 1 == _sourceBook.chapters.length
-                            ? 48 +
-                                  prefs.marginBottom +
-                                  0.0
+                            ? 48 + prefs.marginBottom + 0.0
                             : 12,
                       ),
                       child: chapter + 1 < _sourceBook.chapters.length

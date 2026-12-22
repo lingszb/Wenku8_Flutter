@@ -43,17 +43,24 @@ class ComicReaderPage {
 
 /// Ordered, coordinate-addressed list of comic pages with O(1) lookups.
 class ComicPageSequence {
-  ComicPageSequence(List<ComicReaderPage> pages)
+  ComicPageSequence(List<ComicReaderPage> pages, {this.unreadableChapters = 0})
     : pages = List.unmodifiable(pages) {
     for (var i = 0; i < this.pages.length; i++) {
       final page = this.pages[i];
+      // The builder emits each chapter's images contiguously in source order.
+      _chapterStart.putIfAbsent(page.chapterIndex, () => i);
+      _chapterCount[page.chapterIndex] =
+          i - _chapterStart[page.chapterIndex]! + 1;
       // Coordinates are unique by construction: one paragraph holds one image.
       _byCoordinate['${page.chapterId}:${page.paragraph}'] = i;
     }
   }
 
   final List<ComicReaderPage> pages;
+  final int unreadableChapters;
   final Map<String, int> _byCoordinate = {};
+  final Map<int, int> _chapterStart = {};
+  final Map<int, int> _chapterCount = {};
 
   bool get isEmpty => pages.isEmpty;
   int get length => pages.length;
@@ -102,7 +109,7 @@ class ComicPageSequence {
         if (page.chapterIndex < chapterIndex) {
           nearestBefore = i;
         } else if (page.chapterIndex > chapterIndex) {
-          return i;
+          return nearestBefore ?? i;
         }
       }
       if (nearestBefore != null) return nearestBefore;
@@ -112,15 +119,22 @@ class ComicPageSequence {
 
   /// Progress-save coordinate for [index]: `(chapterIndex, chapterId,
   /// paragraph)`. Returns null when out of range.
-  ({int chapterIndex, int chapterId, int paragraph})? saveCoordinate(
-    int index,
-  ) {
+  ({
+    int chapterIndex,
+    int chapterId,
+    int paragraph,
+    int pageIndex,
+    int pageCount,
+  })?
+  saveCoordinate(int index) {
     final page = this[index];
     if (page == null) return null;
     return (
       chapterIndex: page.chapterIndex,
       chapterId: page.chapterId,
       paragraph: page.paragraph,
+      pageIndex: index - _chapterStart[page.chapterIndex]!,
+      pageCount: _chapterCount[page.chapterIndex]!,
     );
   }
 }
@@ -132,12 +146,7 @@ List<ComicReaderPage> comicPagesFromBody({
   required int chapterIndex,
   required int chapterId,
 }) {
-  final List<String> paragraphs;
-  try {
-    paragraphs = ReaderRichBody.decode(body).paragraphs;
-  } catch (_) {
-    return const [];
-  }
+  final paragraphs = ReaderRichBody.decode(body).paragraphs;
   final pages = <ComicReaderPage>[];
   for (var i = 0; i < paragraphs.length; i++) {
     final url = readerIllustrationUrl(paragraphs[i]);
@@ -168,6 +177,7 @@ Future<ComicPageSequence> buildComicPageSequence({
   int batchSize = 8,
 }) async {
   final pages = <ComicReaderPage>[];
+  var unreadable = 0;
   final size = batchSize < 1 ? 1 : batchSize;
   final chapters = novel.chapters;
   for (var start = 0; start < chapters.length; start += size) {
@@ -185,7 +195,7 @@ Future<ComicPageSequence> buildComicPageSequence({
         );
       } catch (_) {
         // A damaged chapter is skipped; the rest of the book stays readable.
-        batch.add(const []);
+        unreadable++;
       }
     }
     for (final parsed in batch) {
@@ -193,7 +203,7 @@ Future<ComicPageSequence> buildComicPageSequence({
     }
     if (end < chapters.length) await Future<void>.delayed(Duration.zero);
   }
-  return ComicPageSequence(pages);
+  return ComicPageSequence(pages, unreadableChapters: unreadable);
 }
 
 /// Convenience loader that reads chapter bodies from a [LocalBookStore].
