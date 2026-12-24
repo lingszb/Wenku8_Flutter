@@ -22,6 +22,9 @@ import 'book_sync.dart';
 import 'catalog.dart';
 import 'cloud_sources.dart';
 import 'comic_ui.dart';
+import 'comic_reader_preferences.dart';
+import 'comic_image_enhancements.dart' show comicDecodeWidth, isComicWideSpread;
+import 'reader_illustrations.dart' show ReaderIllustrationCache;
 import 'dock_layout.dart';
 import 'glass_choices.dart';
 import 'library_state.dart';
@@ -1015,6 +1018,81 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     return '${_gridProgress(book)} · ${date.year}-${pad(date.month)}-${pad(date.day)} ${pad(date.hour)}:${pad(date.minute)}';
   }
 
+  (Novel, int, ComicReaderPreferences, ComicModeOverride)? _warmRequest;
+
+  void _warmRecentComic(Novel? book) {
+    final store = widget.books;
+    final state = widget.state;
+    if (book == null) {
+      _warmRequest = null;
+      return;
+    }
+    final prefs = state.organization.comicReaderPreferences;
+    final mode = state.organization.comicModeOverride(book.id);
+    if (mode == ComicModeOverride.auto &&
+        !book.prePaginated &&
+        store.cachedComicDecision(
+              book.id,
+              state.organization.comicThresholds,
+            ) !=
+            true) {
+      _warmRequest = null;
+      return;
+    }
+    final key = (book, state.lastReadAt(book.id), prefs, mode);
+    if (key == _warmRequest) return;
+    _warmRequest = key;
+    if (mode == ComicModeOverride.novel) return;
+    final position = state.positionFor(book.id);
+    if (position == null) return;
+    final index = state.chapterForPosition(book, position);
+    if (index == null || index < 0 || index >= book.chapters.length) return;
+    bool current() =>
+        mounted &&
+        _warmRequest == key &&
+        identical(store, widget.books) &&
+        identical(book, store.book(book.id));
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!current()) return;
+      final route = ModalRoute.of(context);
+      bool visible() => current() && route?.isCurrent != false;
+      if (!visible()) {
+        _warmRequest = null;
+        return;
+      }
+      try {
+        // Only read an existing index. Never scan chapter bodies on the shelf.
+        final pages = await store.warmComicChapter(book, index);
+        if (!visible() || pages == null || pages.isEmpty) return;
+        final paragraph = position.paragraphIndex ?? 0;
+        final target = pages.firstWhere(
+          (p) => p.paragraph >= paragraph,
+          orElse: () => pages.last,
+        );
+        if (!mounted || !current()) return;
+        final viewport = MediaQuery.sizeOf(context);
+        final width = viewport.width * MediaQuery.devicePixelRatioOf(context);
+        final split =
+            prefs.mode != ComicReadingMode.verticalScroll &&
+            prefs.spreadMode != ComicSpreadMode.fit;
+        await ReaderIllustrationCache.shared.prefetch(
+          [target.url],
+          context: context,
+          available: viewport,
+          current: visible,
+          comicWidth: (size) => comicDecodeWidth(
+            size,
+            width,
+            fraction: split && isComicWideSpread(size) ? .5 : 1,
+            detail: false,
+          ),
+        );
+      } catch (_) {
+        // Speculative reads must not replace the reader's normal error/retry UI.
+      }
+    });
+  }
+
   Widget _readingEntries() {
     final members = {for (final book in _localMembership()) book.id: book};
     final recent = widget.state.readingHistoryIds
@@ -1022,6 +1100,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
         .take(3)
         .map((id) => members[id]!)
         .toList();
+    _warmRecentComic(recent.firstOrNull);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

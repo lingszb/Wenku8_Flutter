@@ -214,6 +214,7 @@ extension LocalLinkedBooks on LocalBookStore {
         _books[id] = novel;
         _sources[id] = metadata;
         _comicProfiles.remove(id);
+        _comicPageCaches.remove(id);
         if (stored != null) {
           _storedComicProfiles[id] = stored;
         } else {
@@ -265,6 +266,7 @@ extension LocalLinkedBooks on LocalBookStore {
     _sources[id] = source;
     if (changed != null) _books[id] = changed;
     _comicProfiles.remove(id);
+    _comicPageCaches.remove(id);
     _linkedIndices.remove(id);
     LocalBookMedia.evict(id);
     if (!_disposed) notifyListeners();

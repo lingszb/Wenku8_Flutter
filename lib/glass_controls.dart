@@ -120,6 +120,7 @@ class AppGlassSlider extends StatefulWidget {
     this.divisions,
     this.haptics = true,
     this.compact = false,
+    this.absoluteDrag = false,
     required this.activeColor,
     required this.inactiveColor,
     required this.thumbColor,
@@ -130,6 +131,7 @@ class AppGlassSlider extends StatefulWidget {
   final int? divisions;
   final bool haptics;
   final bool compact;
+  final bool absoluteDrag;
   final ValueChanged<double>? onChanged, onChangeStart, onChangeEnd;
   final Color activeColor, inactiveColor, thumbColor;
   final easy.LiquidGlassStyle style;
@@ -240,6 +242,7 @@ class _AppGlassSliderState extends State<AppGlassSlider> {
                   value: _draft,
                   enableHaptics: false,
                   horizontalDragOnly: true,
+                  absoluteDrag: widget.absoluteDrag,
                   minimumValue: widget.min,
                   maximumValue: widget.max,
                   onChanged: _change,

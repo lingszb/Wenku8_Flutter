@@ -888,6 +888,7 @@ extension LocalBookMaintenance on LocalBookStore {
             Map<String, dynamic>.from(record['novel']),
           ).withChapters(before.chapters);
           _comicProfiles.remove(id);
+          _comicPageCaches.remove(id);
           await _refreshSeries(originals: {id});
           result = const LocalMaintenanceResult(
             '排版已升级，目录与旧定位保留',
@@ -1186,7 +1187,7 @@ String? _linkedComicSignature(List<NovelChapter> chapters, Object? linkedText) {
   }
 }
 
-Future<String?> _folderComicChapterSignature(
+Future<List<String>?> _folderComicChapterStamps(
   String folder,
   List<NovelChapter> chapters,
 ) async {
@@ -1194,9 +1195,9 @@ Future<String?> _folderComicChapterSignature(
   for (final chapter in chapters) {
     final stamp = await _comicChapterStamp(File('$folder/c${chapter.id}.txt'));
     if (stamp == null) return null;
-    stamps.add('${chapter.id}:$stamp');
+    stamps.add(stamp);
   }
-  return _hashComicChapterStamps(stamps);
+  return stamps;
 }
 
 Future<void> _readComicChapters(
@@ -1262,4 +1263,791 @@ class _ComicScanGate {
       }
     }
   }
+}
+
+const _comicPageCacheVersion = 1;
+const _comicPageCacheFileName = 'comic-pages.jsonl';
+const _maxComicPageCacheBytes = 32 * 1024 * 1024;
+const _maxComicPageUrlLength = 4096;
+
+class _ComicPageCacheEntry {
+  const _ComicPageCacheEntry({
+    required this.chapterId,
+    required this.stamp,
+    required this.pages,
+  });
+
+  final int chapterId;
+  final String stamp;
+  final List<ComicReaderPage> pages;
+}
+
+class _ComicPageCacheState {
+  _ComicPageCacheState({
+    required this.revision,
+    required this.chapterCount,
+    required this.idsHash,
+  });
+
+  final String revision;
+  final int chapterCount;
+  final String idsHash;
+  final Map<int, _ComicPageCacheEntry> entries = {};
+  bool headerValid = false;
+  bool restoring = false;
+  bool needsRewrite = false;
+  Novel? bookRef;
+  Object? sourceRef;
+  LocalBookSeries? seriesRef;
+  List<Map<String, dynamic>?>? volumeSources;
+  List<Novel?>? volumeBooks;
+}
+
+typedef _ComicPageCacheRead = ({
+  Map<int, List<ComicReaderPage>> pages,
+  Future<Map<int, List<ComicReaderPage>>>? remaining,
+});
+
+/// Persistent per-book comic page index. Parsed chapter pages are appended to
+/// a journal in the book's own local folder as chapters load, so reopening or
+/// restarting reuses them without reading and decoding every chapter body
+/// again. Every entry is validated against the source revision and its chapter
+/// file stamp; corrupt, stale or missing entries fall back to the source.
+extension LocalComicPageCache on LocalBookStore {
+  Novel? _comicCacheBook(int id) => _seriesBooks[id] ?? _books[id];
+
+  void _comicCaptureCacheRefs(int id, _ComicPageCacheState state) {
+    // Retain only recent book indexes. Older books reopen from disk.
+    if (!_comicPageCaches.containsKey(id) && _comicPageCaches.length >= 4) {
+      _comicPageCaches.remove(_comicPageCaches.keys.first);
+    }
+    state.bookRef = _comicCacheBook(id);
+    if (_seriesBooks.containsKey(id)) {
+      final series = _series[id];
+      state.seriesRef = series;
+      state.volumeSources = [
+        for (final volume in series?.volumes ?? const <LocalSeriesVolume>[])
+          _sources[volume.bookId],
+      ];
+      state.volumeBooks = [
+        for (final volume in series?.volumes ?? const <LocalSeriesVolume>[])
+          _books[volume.bookId],
+      ];
+    } else {
+      state.sourceRef = _sources[id];
+    }
+  }
+
+  bool _comicCacheRefsCurrent(int id, _ComicPageCacheState state) {
+    final book = _comicCacheBook(id);
+    if (book == null || !identical(state.bookRef, book)) return false;
+    if (_seriesBooks.containsKey(id)) {
+      final series = _series[id];
+      if (series == null || !identical(state.seriesRef, series)) return false;
+      final sources = state.volumeSources;
+      final books = state.volumeBooks;
+      if (sources == null ||
+          books == null ||
+          sources.length != series.volumes.length ||
+          books.length != series.volumes.length) {
+        return false;
+      }
+      for (var i = 0; i < series.volumes.length; i++) {
+        final volume = series.volumes[i];
+        if (!identical(sources[i], _sources[volume.bookId]) ||
+            !identical(books[i], _books[volume.bookId])) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return identical(state.sourceRef, _sources[id]);
+  }
+
+  String? _comicCacheRevision(int id) {
+    final stored = _comicCacheBook(id);
+    if (stored == null) return null;
+    if (_seriesBooks.containsKey(id)) {
+      final series = _series[id];
+      if (series == null || series.deleted) return null;
+      final parts = <Object?>[];
+      for (final volume in series.volumes) {
+        final source = _sources[volume.bookId];
+        final book = _books[volume.bookId];
+        if (source == null || book == null) return null;
+        if (volume.chapterIds.length != book.chapters.length) return null;
+        parts.add(volume.bookId);
+        parts.add(_comicSourceRevision(source));
+        parts.add(volume.chapterIds);
+        final linked = source['linkedText'];
+        if (linked is Map) {
+          final signature = _linkedComicSignature(book.chapters, linked);
+          if (signature == null) return null;
+          parts.add(signature);
+        }
+      }
+      parts.add([for (final chapter in stored.chapters) chapter.id]);
+      return sha256.convert(utf8.encode(jsonEncode(parts))).toString();
+    }
+    final source = _sources[id];
+    if (source == null) return null;
+    final base = _comicSourceRevision(source);
+    final linked = source['linkedText'];
+    if (linked is Map) {
+      final signature = _linkedComicSignature(stored.chapters, linked);
+      if (signature == null) return null;
+      return sha256
+          .convert(utf8.encode(jsonEncode([base, signature])))
+          .toString();
+    }
+    return base;
+  }
+
+  String _comicCacheIdsHash(List<NovelChapter> chapters) =>
+      _comicChapterIdsHash(chapters);
+
+  Future<String?> _comicCacheChapterStamp(int id, int chapterIndex) async {
+    final book = _comicCacheBook(id);
+    if (book == null ||
+        chapterIndex < 0 ||
+        chapterIndex >= book.chapters.length) {
+      return null;
+    }
+    final chapter = book.chapters[chapterIndex];
+    final reference = _seriesChapters[id]?[chapter.id];
+    final base = reference?.bookId ?? id;
+    final chapterId = reference?.chapterId ?? chapter.id;
+    final source = _sources[base];
+    if (source == null) return null;
+    if (source['linkedText'] is Map) return 'linked';
+    final layout = source['layoutFolder'];
+    final prefix = _richLayoutFolders.contains(layout) ? '$layout/' : '';
+    return _comicChapterStamp(
+      File('${directory.path}/$base/${prefix}c$chapterId.txt'),
+    );
+  }
+
+  Future<Map<int, String?>> _comicCacheStamps(
+    int id,
+    List<int> indexes,
+    bool Function()? cancelled,
+  ) async {
+    final stamps = <int, String?>{};
+    if (indexes.isEmpty) return stamps;
+    final workers = isLinkedBook(id) || isOmnibus(id) ? 1 : 4;
+    var next = 0;
+    Future<void> worker() async {
+      while (next < indexes.length && cancelled?.call() != true) {
+        final index = indexes[next++];
+        stamps[index] = await _comicCacheChapterStamp(id, index);
+      }
+    }
+
+    await Future.wait(
+      List.generate(workers.clamp(1, indexes.length), (_) => worker()),
+    );
+    return stamps;
+  }
+
+  File _comicPageCacheFile(int id) =>
+      File('${directory.path}/$id/$_comicPageCacheFileName');
+
+  /// Opens the local page index with the priority chapter validated first, so
+  /// a quick same-process re-entry or cold start can paint that chapter
+  /// without reparsing the whole journal or statting every chapter. The
+  /// returned `remaining` future validates and returns the other cached
+  /// chapters; it never fails, returning an empty map on cache errors.
+  Future<_ComicPageCacheRead> _comicOpenPageCacheImpl(
+    int id, {
+    int? priorityChapterId,
+    bool Function()? cancelled,
+  }) async {
+    try {
+      final book = _comicCacheBook(id);
+      if (book == null || book.chapters.isEmpty) {
+        return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+      }
+      if (cancelled?.call() == true) {
+        return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+      }
+      final existing = _comicPageCaches[id];
+      if (existing != null &&
+          !existing.restoring &&
+          existing.chapterCount == book.chapters.length &&
+          _comicCacheRefsCurrent(id, existing)) {
+        return await _comicOpenMemoryCache(
+          id,
+          book,
+          existing,
+          priorityChapterId,
+          cancelled,
+        );
+      }
+      return await _comicOpenDiskCache(id, book, priorityChapterId, cancelled);
+    } catch (_) {
+      _comicPageCaches.remove(id);
+      return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+    }
+  }
+
+  Future<_ComicPageCacheRead> _comicOpenMemoryCache(
+    int id,
+    Novel book,
+    _ComicPageCacheState state,
+    int? priorityChapterId,
+    bool Function()? cancelled,
+  ) async {
+    final immediate = <int, List<ComicReaderPage>>{};
+    final targetIndex = priorityChapterId == null
+        ? -1
+        : book.chapters.indexWhere(
+            (chapter) => chapter.id == priorityChapterId,
+          );
+    final targetEntry = targetIndex >= 0 ? state.entries[targetIndex] : null;
+    if (targetEntry != null) {
+      final stamp = await _comicCacheChapterStamp(id, targetIndex);
+      if (cancelled?.call() == true) {
+        return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+      }
+      if (stamp != null &&
+          stamp == targetEntry.stamp &&
+          targetEntry.chapterId == book.chapters[targetIndex].id) {
+        immediate[targetIndex] = targetEntry.pages;
+      } else {
+        state.entries.remove(targetIndex);
+        state.needsRewrite = true;
+      }
+    }
+    if (cancelled?.call() == true) {
+      return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+    }
+    final rest = Map<int, _ComicPageCacheEntry>.from(state.entries);
+    if (targetIndex >= 0) rest.remove(targetIndex);
+    final remaining = _comicValidateEntries(id, book, state, rest, cancelled);
+    return (pages: immediate, remaining: remaining);
+  }
+
+  Future<Map<int, List<ComicReaderPage>>> _comicValidateEntries(
+    int id,
+    Novel book,
+    _ComicPageCacheState state,
+    Map<int, _ComicPageCacheEntry> entries,
+    bool Function()? cancelled,
+  ) async {
+    if (entries.isEmpty) return const {};
+    final indexes =
+        entries.keys
+            .where((index) => index >= 0 && index < book.chapters.length)
+            .toList()
+          ..sort();
+    final stamps = await _comicCacheStamps(id, indexes, cancelled);
+    if (cancelled?.call() == true) return const {};
+    if (!identical(_comicPageCaches[id], state) ||
+        !_comicCacheRefsCurrent(id, state)) {
+      return const {};
+    }
+    final valid = <int, List<ComicReaderPage>>{};
+    for (final index in indexes) {
+      final entry = entries[index]!;
+      final stamp = stamps[index];
+      if (entry.chapterId == book.chapters[index].id &&
+          stamp != null &&
+          stamp == entry.stamp) {
+        state.entries[index] = entry;
+        valid[index] = entry.pages;
+      } else {
+        state.entries.remove(index);
+        state.needsRewrite = true;
+      }
+    }
+    return valid;
+  }
+
+  Future<_ComicPageCacheRead> _comicOpenDiskCache(
+    int id,
+    Novel book,
+    int? priorityChapterId,
+    bool Function()? cancelled,
+  ) async {
+    final revision = _comicCacheRevision(id);
+    if (revision == null) {
+      return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+    }
+    final idsHash = _comicCacheIdsHash(book.chapters);
+    final file = _comicPageCacheFile(id);
+    if (!await file.exists() || await file.length() > _maxComicPageCacheBytes) {
+      _comicPageCaches.remove(id);
+      return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+    }
+    final text = await file.readAsString();
+    if (cancelled?.call() == true) {
+      return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+    }
+    final lines = text.split('\n');
+    var headerIndex = -1;
+    String? headerLine;
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i].trim();
+      if (line.isEmpty) continue;
+      headerLine = line;
+      headerIndex = i;
+      break;
+    }
+    if (headerLine == null) {
+      _comicPageCaches.remove(id);
+      return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+    }
+    final Object? rawHeader;
+    try {
+      rawHeader = jsonDecode(headerLine);
+    } on FormatException {
+      _comicPageCaches.remove(id);
+      return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+    }
+    final header = _decodeComicPageCacheHeader(rawHeader);
+    if (header == null ||
+        header.revision != revision ||
+        header.count != book.chapters.length ||
+        header.chapters != idsHash) {
+      _comicPageCaches.remove(id);
+      return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+    }
+    final state = _ComicPageCacheState(
+      revision: revision,
+      chapterCount: book.chapters.length,
+      idsHash: idsHash,
+    );
+    state.headerValid = true;
+    state.restoring = true;
+    _comicCaptureCacheRefs(id, state);
+    _comicPageCaches[id] = state;
+
+    final immediate = <int, List<ComicReaderPage>>{};
+    final targetIndex = priorityChapterId == null
+        ? -1
+        : book.chapters.indexWhere(
+            (chapter) => chapter.id == priorityChapterId,
+          );
+    int? targetLine;
+    var targetStale = false;
+    if (targetIndex >= 0) {
+      final prefix = '{"i":$targetIndex,"id":';
+      for (var i = lines.length - 1; i > headerIndex; i--) {
+        final line = lines[i].trim();
+        if (line.isEmpty || !line.startsWith(prefix)) continue;
+        final Object? raw;
+        try {
+          raw = jsonDecode(line);
+        } on FormatException {
+          continue;
+        }
+        final decoded = _decodeComicPageCacheEntry(raw, book.chapters);
+        if (decoded == null) continue;
+        targetLine = i;
+        final stamp = await _comicCacheChapterStamp(id, targetIndex);
+        if (cancelled?.call() == true) {
+          return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+        }
+        if (stamp != null && stamp == decoded.stamp) {
+          final entry = _ComicPageCacheEntry(
+            chapterId: decoded.chapterId,
+            stamp: decoded.stamp,
+            pages: decoded.pages,
+          );
+          immediate[targetIndex] = entry.pages;
+          state.entries[targetIndex] = entry;
+        } else {
+          targetStale = true;
+        }
+        break;
+      }
+    }
+    if (cancelled?.call() == true) {
+      return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+    }
+    if (targetStale) state.needsRewrite = true;
+    final Future<Map<int, List<ComicReaderPage>>> remaining = () async {
+      try {
+        final rest = <int, _ComicPageCacheEntry>{};
+        var rewrite = false;
+        for (var i = headerIndex + 1; i < lines.length; i++) {
+          // Return the target first and yield between batches on large books.
+          if ((i - headerIndex - 1) % 64 == 0) {
+            await Future<void>.delayed(Duration.zero);
+            if (cancelled?.call() == true) {
+              return <int, List<ComicReaderPage>>{};
+            }
+          }
+          if (i == targetLine) continue;
+          final line = lines[i].trim();
+          if (line.isEmpty) continue;
+          final Object? raw;
+          try {
+            raw = jsonDecode(line);
+          } on FormatException {
+            rewrite = true;
+            continue;
+          }
+          final decoded = _decodeComicPageCacheEntry(raw, book.chapters);
+          if (decoded == null) {
+            rewrite = true;
+            continue;
+          }
+          if (rest.containsKey(decoded.index)) rewrite = true;
+          rest[decoded.index] = _ComicPageCacheEntry(
+            chapterId: decoded.chapterId,
+            stamp: decoded.stamp,
+            pages: decoded.pages,
+          );
+        }
+        if (targetLine != null) rest.remove(targetIndex);
+        if (cancelled?.call() == true) {
+          return <int, List<ComicReaderPage>>{};
+        }
+        if (!identical(_comicPageCaches[id], state) ||
+            !_comicCacheRefsCurrent(id, state)) {
+          return <int, List<ComicReaderPage>>{};
+        }
+        if (rewrite) state.needsRewrite = true;
+        final validated = await _comicValidateEntries(
+          id,
+          book,
+          state,
+          rest,
+          cancelled,
+        );
+        if (cancelled?.call() != true) state.restoring = false;
+        return validated;
+      } catch (_) {
+        return <int, List<ComicReaderPage>>{};
+      }
+    }();
+    return (pages: immediate, remaining: remaining);
+  }
+
+  /// Validates a complete read and returns every still-valid chapter page.
+  Future<Map<int, List<ComicReaderPage>>> _comicReadPageCacheImpl(
+    int id, {
+    bool Function()? cancelled,
+  }) async {
+    final opened = await _comicOpenPageCacheImpl(id, cancelled: cancelled);
+    final result = <int, List<ComicReaderPage>>{...opened.pages};
+    if (opened.remaining case final remaining?) {
+      try {
+        result.addAll(await remaining);
+      } catch (_) {
+        /* A failed optional cache validation never hides readable pages. */
+      }
+    }
+    return result;
+  }
+
+  /// Persists newly parsed chapters directly into the book's local cache.
+  /// Failed or damaged chapters are never passed here; write errors remain
+  /// silent so an unwritable cache never blocks reading the source.
+  Future<void> _comicWritePageChaptersImpl(
+    int id,
+    Map<int, List<ComicReaderPage>> chapters,
+  ) async {
+    if (chapters.isEmpty) return;
+    try {
+      final book = _comicCacheBook(id);
+      if (book == null || book.chapters.isEmpty) return;
+      var state = _comicPageCaches[id];
+      if (state == null ||
+          state.chapterCount != book.chapters.length ||
+          !_comicCacheRefsCurrent(id, state)) {
+        final revision = _comicCacheRevision(id);
+        if (revision == null) return;
+        state = _ComicPageCacheState(
+          revision: revision,
+          chapterCount: book.chapters.length,
+          idsHash: _comicCacheIdsHash(book.chapters),
+        );
+        _comicCaptureCacheRefs(id, state);
+        _comicPageCaches[id] = state;
+      }
+      final pending = <int, _ComicPageCacheEntry>{};
+      final indexes =
+          chapters.keys
+              .where((index) => index >= 0 && index < book.chapters.length)
+              .toList()
+            ..sort();
+      for (final index in indexes) {
+        final chapter = book.chapters[index];
+        final pages = chapters[index]!;
+        var lastParagraph = -1;
+        var valid = true;
+        for (final page in pages) {
+          if (page.chapterIndex != index ||
+              page.chapterId != chapter.id ||
+              page.paragraph <= lastParagraph ||
+              page.url.isEmpty ||
+              page.url.length > _maxComicPageUrlLength) {
+            valid = false;
+            break;
+          }
+          lastParagraph = page.paragraph;
+        }
+        if (!valid) continue;
+        final stamp = await _comicCacheChapterStamp(id, index);
+        if (stamp == null) continue;
+        pending[index] = _ComicPageCacheEntry(
+          chapterId: chapter.id,
+          stamp: stamp,
+          pages: List.unmodifiable(pages),
+        );
+      }
+      if (pending.isEmpty) return;
+      if (!_comicCacheRefsCurrent(id, state)) return;
+      final chain = Completer<void>();
+      final future = chain.future;
+      final previous = _comicPageWrites[id];
+      _comicPageWrites[id] = future;
+      try {
+        if (previous != null) {
+          try {
+            await previous;
+          } catch (_) {
+            /* A failed optional cache write never blocks later ones. */
+          }
+        }
+        if (_disposed) return;
+        final current = _comicPageCaches[id];
+        if (current == null ||
+            !identical(current, state) ||
+            !_comicCacheRefsCurrent(id, current)) {
+          return;
+        }
+        current.entries.addAll(pending);
+        await _comicPersistPageCache(id, current, pending);
+      } catch (_) {
+        /* The reader still works when the optional cache cannot be written. */
+      } finally {
+        if (!chain.isCompleted) chain.complete();
+        if (identical(_comicPageWrites[id], future)) {
+          _comicPageWrites.remove(id);
+        }
+      }
+    } catch (_) {
+      /* Optional cache failures never change reading results. */
+    }
+  }
+
+  Future<void> _comicPersistPageCache(
+    int id,
+    _ComicPageCacheState state,
+    Map<int, _ComicPageCacheEntry> pending,
+  ) async {
+    final file = _comicPageCacheFile(id);
+    final folder = file.parent;
+    if (!await folder.exists()) {
+      if (!_seriesBooks.containsKey(id) || !_comicCacheRefsCurrent(id, state)) {
+        return;
+      }
+      await folder.create(recursive: true);
+    }
+    // A partial restore cannot safely replace the rest of the journal.
+    if (!state.headerValid ||
+        (state.needsRewrite && !state.restoring) ||
+        !await file.exists()) {
+      final buffer = StringBuffer()
+        ..writeln(
+          _comicPageCacheHeader(
+            state.chapterCount,
+            state.idsHash,
+            state.revision,
+          ),
+        );
+      final indexes = state.entries.keys.toList()..sort();
+      for (final index in indexes) {
+        final entry = state.entries[index];
+        if (entry == null) continue;
+        buffer.writeln(_comicPageCacheLine(index, entry));
+      }
+      final next = File('${file.path}.next');
+      try {
+        await next.writeAsString(buffer.toString(), flush: true);
+        await next.rename(file.path);
+        state.headerValid = true;
+        state.needsRewrite = false;
+      } finally {
+        try {
+          if (await next.exists()) await next.delete();
+        } catch (_) {
+          /* A failed optional cache cleanup never affects reading. */
+        }
+      }
+    } else {
+      final buffer = StringBuffer();
+      final indexes = pending.keys.toList()..sort();
+      for (final index in indexes) {
+        final entry = state.entries[index] ?? pending[index];
+        if (entry == null) continue;
+        buffer.writeln(_comicPageCacheLine(index, entry));
+      }
+      try {
+        await file.writeAsString(
+          buffer.toString(),
+          mode: FileMode.append,
+          flush: true,
+        );
+      } catch (_) {
+        state.needsRewrite = true;
+        rethrow;
+      }
+    }
+  }
+}
+
+String _comicChapterIdsHash(List<NovelChapter> chapters) => sha256
+    .convert(
+      utf8.encode(jsonEncode([for (final chapter in chapters) chapter.id])),
+    )
+    .toString();
+
+/// Writes the complete page index for a freshly parsed EPUB into its staging
+/// folder before the folder is renamed into place. It uses the same journal
+/// format, chapter-id hash, source revision and file stamps as reader writes,
+/// so a later source change, missing chapter or damaged file falls back to the
+/// chapter body. Any invalid entry or write error skips the optional index.
+Future<void> _writeImportedComicPageCache({
+  required String folder,
+  required String revision,
+  required List<NovelChapter> chapters,
+  required Map<int, List<ComicReaderPage>> pages,
+  required List<String> stamps,
+}) async {
+  if (chapters.isEmpty ||
+      stamps.length != chapters.length ||
+      !_comicHashPattern.hasMatch(revision)) {
+    return;
+  }
+  final header = _comicPageCacheHeader(
+    chapters.length,
+    _comicChapterIdsHash(chapters),
+    revision,
+  );
+  var bytes = utf8.encode(header).length + 1;
+  final lines = <String>[header];
+  for (var index = 0; index < chapters.length; index++) {
+    final chapter = chapters[index];
+    // An empty list records a known text-only chapter, not a cache miss.
+    final chapterPages = pages[index] ?? const <ComicReaderPage>[];
+    var lastParagraph = -1;
+    for (final page in chapterPages) {
+      if (page.chapterIndex != index ||
+          page.chapterId != chapter.id ||
+          page.paragraph <= lastParagraph ||
+          page.paragraph > 0x7fffffff ||
+          page.url.isEmpty ||
+          page.url.length > _maxComicPageUrlLength) {
+        return;
+      }
+      for (final unit in page.url.codeUnits) {
+        if (unit < 0x20 || unit == 0x7f) return;
+      }
+      lastParagraph = page.paragraph;
+    }
+    final line = _comicPageCacheLine(
+      index,
+      _ComicPageCacheEntry(
+        chapterId: chapter.id,
+        stamp: stamps[index],
+        pages: chapterPages,
+      ),
+    );
+    bytes += utf8.encode(line).length + 1;
+    if (bytes > _maxComicPageCacheBytes) return;
+    lines.add(line);
+  }
+  final file = File('$folder/$_comicPageCacheFileName');
+  final next = File('${file.path}.next');
+  try {
+    await next.writeAsString('${lines.join('\n')}\n', flush: true);
+    await next.rename(file.path);
+  } finally {
+    try {
+      if (await next.exists()) await next.delete();
+    } catch (_) {
+      /* A failed optional cache cleanup never affects reading. */
+    }
+  }
+}
+
+String _comicPageCacheHeader(int count, String idsHash, String revision) =>
+    jsonEncode({
+      'v': _comicPageCacheVersion,
+      'revision': revision,
+      'count': count,
+      'chapters': idsHash,
+    });
+
+String _comicPageCacheLine(int index, _ComicPageCacheEntry entry) =>
+    jsonEncode({
+      'i': index,
+      'id': entry.chapterId,
+      's': entry.stamp,
+      'p': [
+        for (final page in entry.pages) [page.paragraph, page.url],
+      ],
+    });
+
+({String revision, int count, String chapters})? _decodeComicPageCacheHeader(
+  Object? raw,
+) {
+  if (raw is! Map || raw['v'] != _comicPageCacheVersion) return null;
+  final revision = raw['revision'];
+  final count = raw['count'];
+  final chapters = raw['chapters'];
+  if (revision is! String || !_comicHashPattern.hasMatch(revision)) return null;
+  if (count is! int || count < 1 || count > 100000) return null;
+  if (chapters is! String || !_comicHashPattern.hasMatch(chapters)) return null;
+  return (revision: revision, count: count, chapters: chapters);
+}
+
+({int index, int chapterId, String stamp, List<ComicReaderPage> pages})?
+_decodeComicPageCacheEntry(Object? raw, List<NovelChapter> chapters) {
+  if (raw is! Map) return null;
+  final index = raw['i'];
+  final chapterId = raw['id'];
+  final stamp = raw['s'];
+  final pagesRaw = raw['p'];
+  if (index is! int || index < 0 || index >= chapters.length) return null;
+  if (chapterId is! int || chapters[index].id != chapterId) return null;
+  if (stamp is! String || stamp.isEmpty || stamp.length > 128) return null;
+  if (pagesRaw is! List || pagesRaw.length > 200000) return null;
+  final pages = <ComicReaderPage>[];
+  var lastParagraph = -1;
+  for (final row in pagesRaw) {
+    if (row is! List || row.length != 2) return null;
+    final paragraph = row[0];
+    final url = row[1];
+    if (paragraph is! int ||
+        paragraph <= lastParagraph ||
+        paragraph > 0x7fffffff) {
+      return null;
+    }
+    if (url is! String || url.isEmpty || url.length > _maxComicPageUrlLength) {
+      return null;
+    }
+    for (final unit in url.codeUnits) {
+      if (unit < 0x20 || unit == 0x7f) return null;
+    }
+    lastParagraph = paragraph;
+    pages.add(
+      ComicReaderPage(
+        url: url,
+        chapterIndex: index,
+        chapterId: chapterId,
+        paragraph: paragraph,
+      ),
+    );
+  }
+  return (
+    index: index,
+    chapterId: chapterId,
+    stamp: stamp,
+    pages: List.unmodifiable(pages),
+  );
 }

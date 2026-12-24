@@ -500,7 +500,7 @@ void main() {
         find.byKey(const ValueKey('comic-overview-empty')),
         findsOneWidget,
       );
-      expect(find.text('还没有标记页面'), findsOneWidget);
+      expect(find.text('还没有书签'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -553,6 +553,20 @@ void main() {
         onResult: results.add,
         theme: ThemeData.light(),
       );
+      final overview = find.byKey(const ValueKey('comic-overview'));
+      expect(tester.widget<Material>(overview).type, MaterialType.transparency);
+      expect(
+        tester
+            .getBottomLeft(
+              find.byKey(const ValueKey('comic-overview-filter-all')),
+            )
+            .dy,
+        lessThan(
+          tester
+              .getTopLeft(find.byKey(const ValueKey('comic-overview-grid')))
+              .dy,
+        ),
+      );
       expect(tester.takeException(), isNull);
       await tester.tap(find.byKey(const ValueKey('comic-overview-page-2')));
       await tester.pumpAndSettle();
@@ -568,6 +582,7 @@ void main() {
         find.byKey(const ValueKey('comic-overview-filter-marked')),
       );
       await tester.pumpAndSettle();
+      expect(tester.widget<Material>(overview).type, MaterialType.transparency);
       expect(tester.takeException(), isNull);
     });
   });
@@ -963,9 +978,19 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       final markButton = find.byKey(const ValueKey('comic-mark-button'));
       expect(markButton, findsOneWidget);
-      expect(find.text('标记'), findsOneWidget);
+      expect(find.text('书签'), findsOneWidget);
 
       await tester.tap(markButton);
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 290);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey('comic-mark-save')).hitTestable(),
+        findsOneWidget,
+      );
+      tester.view.resetViewInsets();
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('comic-mark-remove')), findsNothing);
       await tester.enterText(
@@ -975,7 +1000,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('comic-mark-save')));
       await tester.pumpAndSettle();
       expect(saved, ['1:第 3 话']);
-      expect(find.text('已标记'), findsOneWidget);
+      expect(find.text('已加书签'), findsOneWidget);
       expect(find.byKey(const ValueKey('comic-thumb-mark-1')), findsOneWidget);
 
       // Reopen with existing label pre-filled, rename it.
@@ -1009,7 +1034,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('comic-mark-remove')));
       await tester.pumpAndSettle();
       expect(removed.single.bookmarkId, 'b1');
-      expect(find.text('标记'), findsOneWidget);
+      expect(find.text('书签'), findsOneWidget);
       expect(find.byKey(const ValueKey('comic-thumb-mark-1')), findsNothing);
       expect(tester.takeException(), isNull);
     });
@@ -1047,10 +1072,20 @@ void main() {
           .widget<ListView>(find.byKey(const ValueKey('comic-thumbnail-list')))
           .controller!;
       expect(controller.offset, 0);
-      await tester.drag(
-        find.byKey(const ValueKey('comic-page-slider')),
-        const Offset(200, 0),
+      final slider = find.byKey(const ValueKey('comic-page-slider'));
+      final gesture = await tester.startGesture(tester.getCenter(slider));
+      await gesture.moveBy(const Offset(40, 0));
+      await tester.pump();
+      final preview = tester.widget<ComicThumbnailStrip>(
+        find.byType(ComicThumbnailStrip),
       );
+      expect(preview.currentIndex, inInclusiveRange(23, 26));
+      expect(
+        find.text('${preview.currentIndex + 1} / ${preview.pages.length}'),
+        findsOneWidget,
+      );
+      await gesture.moveBy(const Offset(30, 0));
+      await gesture.up();
       await tester.pumpAndSettle();
       final state = tester.state<ComicReaderState>(
         find.byType(ComicReaderView),
@@ -1090,6 +1125,8 @@ void main() {
       'chapter sheet selects a far pending chapter, shows a loading hint and jumps when it arrives',
       (tester) async {
         tester.view.physicalSize = const Size(390, 844);
+        tester.view.padding = const FakeViewPadding(top: 44, bottom: 24);
+        addTearDown(tester.view.resetPadding);
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
@@ -1183,6 +1220,17 @@ void main() {
         expect(
           find.byKey(const ValueKey('comic-chapters-sheet')),
           findsOneWidget,
+        );
+        final sheet = tester.widget<Material>(
+          find.byKey(const ValueKey('comic-chapters-sheet')),
+        );
+        expect(sheet.type, MaterialType.transparency);
+        final list = find.byKey(const ValueKey('comic-chapters-list'));
+        final first = find.byKey(const ValueKey('comic-chapter-0'));
+        expect(tester.getTopLeft(first).dy, tester.getTopLeft(list).dy);
+        expect(
+          tester.getBottomLeft(find.text('章节目录')).dy,
+          lessThan(tester.getTopLeft(first).dy),
         );
         expect(find.text('2 页'), findsOneWidget);
         expect(find.text('未加载'), findsOneWidget);
@@ -1453,7 +1501,7 @@ void main() {
       const bookId = 0x60000302;
       final book = Novel(
         id: bookId,
-        title: '标记流程漫画',
+        title: '书签流程漫画',
         author: '作者',
         genre: '',
         summary: '',

@@ -1126,6 +1126,39 @@ class _ReaderLoaderPageState extends State<ReaderLoaderPage>
 
   ReaderPreferences get _readerPreferences =>
       widget.state.readerPreferencesFor(widget.novel.id);
+  // The local directory is already available for a warm resume. Keep _load
+  // running for navigation upgrades, metadata persistence and error reporting.
+  Novel? _warmComicBook() {
+    final repo = widget.repository;
+    final id = widget.novel.id;
+    if (!isLocalBook(id) || repo is! OfflineNovelRepository) return null;
+    final store = repo.local;
+    final book = store?.book(id);
+    if (store == null || book == null || book.chapters.isEmpty) return null;
+    final organization = widget.state.organization;
+    final mode = organization.comicModeOverride(id);
+    if (mode == ComicModeOverride.novel) return null;
+    if (mode == ComicModeOverride.auto &&
+        !book.prePaginated &&
+        store.cachedComicDecision(id, organization.comicThresholds) != true) {
+      return null;
+    }
+    final position = widget.state.positionFor(id);
+    if (position == null) return null;
+    final chapter = widget.state.chapterForPosition(book, position);
+    if (chapter == null) return null;
+    final pages = store.peekComicChapter(id, book.chapters[chapter].id);
+    if (pages == null || pages.isEmpty) return null;
+    final target = pages.firstWhere(
+      (page) => page.paragraph >= (position.paragraphIndex ?? 0),
+      orElse: () => pages.last,
+    );
+    return ReaderIllustrationCache.shared.peek(target.url) == null
+        ? null
+        : book;
+  }
+
+  late final Novel? _initialBook = _warmComicBook();
   late Future<Novel> _book = _load();
   Future<Novel> _load() async {
     // Paint the launch cover before directory work begins. This yields to a
@@ -1152,6 +1185,7 @@ class _ReaderLoaderPageState extends State<ReaderLoaderPage>
   @override
   Widget build(BuildContext context) {
     final content = FutureBuilder<Novel>(
+      initialData: _initialBook,
       future: _book,
       builder: (context, snapshot) {
         if (snapshot.data case final book?) {
@@ -6049,7 +6083,14 @@ class _ReaderPageState extends State<ReaderPage>
     final prePaginated =
         _sourceBook.prePaginated ||
         (_comicStore?.book(widget.novel.id)?.prePaginated ?? false);
-    if (prePaginated) {
+    final knownComic =
+        widget.comicDetectionForTest == null &&
+        _comicStore?.cachedComicDecision(
+              widget.novel.id,
+              widget.state.organization.comicThresholds,
+            ) ==
+            true;
+    if (prePaginated || knownComic) {
       _comicRouteKnown = true;
       _comicMode = true;
       _startComicPages(seed: true);
@@ -6123,6 +6164,65 @@ class _ReaderPageState extends State<ReaderPage>
     _comicPages = null;
     if (seed) _seedComicTarget();
     final book = _sourceBook;
+    final targetChapterId = _comicTargetChapterId;
+    final targetParagraph = _comicTargetParagraph;
+    // Paint an already decoded target during asynchronous stamp validation.
+    // The normal loader below still revalidates the index and repairs misses.
+    final warm = store.peekComicChapter(book.id, targetChapterId);
+    if (warm != null && warm.isNotEmpty) {
+      final sequence = ComicPageSequence(warm);
+      final index = sequence.indexFor(
+        chapterId: targetChapterId,
+        paragraph: targetParagraph,
+      );
+      if (index != null &&
+          ReaderIllustrationCache.shared.peek(warm[index].url) != null) {
+        _comicPages = sequence;
+        _comicPageIndex = index;
+        _comicPagesLoading = false;
+      }
+    }
+    unawaited(
+      _loadComicPages(
+        generation,
+        store,
+        book,
+        scanned,
+        targetChapterId,
+        targetParagraph,
+      ),
+    );
+  }
+
+  /// Restores the book's persistent page index first. Cached chapters open
+  /// immediately without reading their chapter bodies; missing chapters load
+  /// target-first with neighbouring chapters prefetched outward.
+  Future<void> _loadComicPages(
+    int generation,
+    LocalBookStore store,
+    Novel book,
+    Map<int, List<ComicReaderPage>> scanned,
+    int targetChapterId,
+    int targetParagraph,
+  ) async {
+    Map<int, List<ComicReaderPage>> cached = const {};
+    Future<Map<int, List<ComicReaderPage>>>? remaining;
+    try {
+      final opened = await store.openComicPageCache(
+        book.id,
+        priorityChapterId: targetChapterId,
+        cancelled: () => !mounted || generation != _comicSession,
+      );
+      cached = opened.pages;
+      remaining = opened.remaining;
+    } catch (_) {
+      cached = const {};
+    }
+    if (!mounted || generation != _comicSession) return;
+    // Disk flushes must not gate the first frame or a page turn.
+    if (scanned.isNotEmpty) {
+      unawaited(store.writeComicPageChapters(book.id, scanned));
+    }
     final manager = ComicIncrementalSequence(
       novel: book,
       loadBody: (_, chapter) => store.chapterContent(book.id, chapter),
@@ -6130,17 +6230,22 @@ class _ReaderPageState extends State<ReaderPage>
           ? 1
           : 4,
       scanned: scanned,
-      targetChapterId: _comicTargetChapterId,
-      targetParagraph: _comicTargetParagraph,
+      cached: cached,
+      remainingCache: remaining,
+      onChapterLoaded: (index, pages) async {
+        unawaited(store.writeComicPageChapters(book.id, {index: pages}));
+      },
+      targetChapterId: targetChapterId,
+      targetParagraph: targetParagraph,
       cancelled: () => !mounted || generation != _comicSession,
       onChanged: (sequence) => _onComicSequenceChanged(generation, sequence),
       onSettled: (sequence) => _onComicSequenceSettled(generation, sequence),
     );
     _comicSequence = manager;
     manager.start();
-    // Reuse a synchronous snapshot (for example chapters already scanned by
-    // detection) without waiting for an extra frame.
-    _applyComicSequenceState(manager, initial: true);
+    // The cache read above is async, so publish the synchronous snapshot
+    // (cached target chapter or detected chapters) through setState.
+    setState(() => _applyComicSequenceState(manager, initial: true));
   }
 
   /// Restores the saved reading coordinate `(chapterId, paragraph)` as the
@@ -6364,7 +6469,7 @@ class _ReaderPageState extends State<ReaderPage>
       quote: label,
       imageUrl: page.url,
     );
-    if (saved == null) throw const FormatException('当前页面无法保存标记');
+    if (saved == null) throw const FormatException('当前页面无法保存书签');
   }
 
   Future<void> _removeComicMark(ComicPageMark mark) =>

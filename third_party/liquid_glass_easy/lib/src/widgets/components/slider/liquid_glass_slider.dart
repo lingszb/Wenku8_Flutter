@@ -184,6 +184,9 @@ class LiquidGlassSlider extends StatefulWidget {
   /// gesture remains the default for existing standalone controls.
   final bool horizontalDragOnly;
 
+  /// Seek directly under the pointer instead of offsetting the old value.
+  final bool absoluteDrag;
+
   const LiquidGlassSlider({
     super.key,
     required this.value,
@@ -207,6 +210,7 @@ class LiquidGlassSlider extends StatefulWidget {
     this.reduceMotion = false,
     this.minimumTouchHeight = 0,
     this.horizontalDragOnly = false,
+    this.absoluteDrag = false,
     this.enableHaptics = true,
   });
 
@@ -500,7 +504,9 @@ class _LiquidGlassSliderState extends State<LiquidGlassSlider>
 
     final currentX = _localX(globalPosition);
     _lastFingerX = currentX;
-    final newCenterX = _startThumbCX + (currentX - _startFingerX);
+    final newCenterX = widget.absoluteDrag
+        ? currentX
+        : _startThumbCX + (currentX - _startFingerX);
 
     // The sqrt rubber band: past a bound the thumb advances
     // by the square root of the overrun.

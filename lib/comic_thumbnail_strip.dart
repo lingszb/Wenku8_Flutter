@@ -290,6 +290,7 @@ class ComicThumbnailStrip extends StatefulWidget {
     super.key,
     required this.pages,
     required this.currentIndex,
+    this.scrubbing = false,
     required this.mode,
     required this.loadBytes,
     required this.onSelect,
@@ -299,6 +300,7 @@ class ComicThumbnailStrip extends StatefulWidget {
 
   final ComicPageSequence pages;
   final int currentIndex;
+  final bool scrubbing;
   final ComicReadingMode mode;
   final Future<Uint8List> Function(String url) loadBytes;
   final ValueChanged<int> onSelect;
@@ -361,7 +363,8 @@ class ComicThumbnailStripState extends State<ComicThumbnailStrip> {
     if ((position.pixels - target).abs() < 0.5) return;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     // Animating across a long gap would load every intermediate viewport.
-    if (reduceMotion ||
+    if (widget.scrubbing ||
+        reduceMotion ||
         !position.hasContentDimensions ||
         (position.pixels - target).abs() > position.viewportDimension) {
       position.jumpTo(target);

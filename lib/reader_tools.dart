@@ -2447,6 +2447,7 @@ class ReaderValueSlider extends StatefulWidget {
     this.leading,
     this.reconcileValue = false,
     this.showLabels = true,
+    this.absoluteDrag = false,
   });
   final Key sliderKey;
   final String label;
@@ -2463,6 +2464,7 @@ class ReaderValueSlider extends StatefulWidget {
   final Widget? leading;
   final bool reconcileValue;
   final bool showLabels;
+  final bool absoluteDrag;
 
   @override
   State<ReaderValueSlider> createState() => _ReaderValueSliderState();
@@ -2571,6 +2573,7 @@ class _ReaderValueSliderState extends State<ReaderValueSlider> {
             divisions: widget.divisions,
             haptics: false,
             compact: widget.inline,
+            absoluteDrag: widget.absoluteDrag,
             onChanged: widget.onCommitted == null ? null : _change,
             onChangeStart: (_) {
               _pointerCancelled = false;
