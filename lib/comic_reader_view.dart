@@ -751,7 +751,6 @@ class ComicReaderState extends State<ComicReaderView> {
     final action = await showJellySheet<_ComicMarkAction>(
       context: context,
       reduceMotion: reduceMotion,
-      heightFactor: .58,
       builder: (sheetContext) => _ComicMarkSheet(
         initialLabel: existing?.label ?? '',
         marked: existing != null,
@@ -760,7 +759,7 @@ class ComicReaderState extends State<ComicReaderView> {
     if (action == null || !mounted) return;
     final saver = widget.onSaveMark;
     if (saver == null) {
-      _showFeedback('当前无法保存标记');
+      _showFeedback('当前无法保存书签');
       return;
     }
     if (action.remove) {
@@ -770,7 +769,7 @@ class ComicReaderState extends State<ComicReaderView> {
       try {
         await remover(existing);
       } catch (_) {
-        _showFeedback('移除标记失败，请重试');
+        _showFeedback('移除书签失败，请重试');
       } finally {
         if (mounted) _savingMark = false;
       }
@@ -782,7 +781,7 @@ class ComicReaderState extends State<ComicReaderView> {
     try {
       await saver(page, _index, label);
     } catch (e) {
-      _showFeedback(e is FormatException ? e.message : '保存标记失败，请重试');
+      _showFeedback(e is FormatException ? e.message : '保存书签失败，请重试');
     } finally {
       if (mounted) _savingMark = false;
     }
@@ -879,6 +878,7 @@ class ComicReaderState extends State<ComicReaderView> {
   }
 
   void _previewChapter(int chapter) {
+    if (_scrubChapter != chapter) setState(() => _scrubChapter = chapter);
     _previewTimer?.cancel();
     _pendingChapterJump = null;
     _previewTimer = Timer(const Duration(milliseconds: 55), () {
@@ -1002,7 +1002,24 @@ class ComicReaderState extends State<ComicReaderView> {
   }
 
   Timer? _previewTimer;
+  int? _scrubPage;
+  int? _scrubChapter;
+
+  void _finishScrub(int target, bool byChapter) {
+    if (!mounted) return;
+    setState(() {
+      _scrubPage = null;
+      _scrubChapter = null;
+    });
+    if (byChapter) {
+      _selectChapter(target);
+    } else {
+      _jumpTo(target);
+    }
+  }
+
   void _previewJump(int target) {
+    if (_scrubPage != target) setState(() => _scrubPage = target);
     _previewTimer?.cancel();
     _pendingChapterJump = null;
     _requestBoundaryChapter(target);
@@ -1413,7 +1430,8 @@ class ComicReaderState extends State<ComicReaderView> {
     final count = widget.pages.length;
 
     final seekByChapter =
-        widget.backgroundLoading &&
+        (_scrubChapter != null ||
+            (widget.backgroundLoading && _scrubPage == null)) &&
         widget.chapters.length > 1 &&
         widget.onRequestChapter != null;
     Widget body;
@@ -1473,14 +1491,17 @@ class ComicReaderState extends State<ComicReaderView> {
                 right: 0,
                 bottom: 0,
                 child: _ComicBottomBar(
-                  index: _index,
+                  index: _clamp(_scrubPage ?? _index),
                   count: count,
                   half: currentSlot.half,
                   seekChapter: seekByChapter
-                      ? (_pendingChapterJump ?? _currentChapterIndex ?? 0)
+                      ? (_scrubChapter ??
+                            _pendingChapterJump ??
+                            _currentChapterIndex ??
+                            0)
                       : null,
                   chapterCount: widget.chapters.length,
-                  onJump: seekByChapter ? _selectChapter : _jumpTo,
+                  onJump: (target) => _finishScrub(target, seekByChapter),
                   onPreview: seekByChapter ? _previewChapter : _previewJump,
                   marksOpen: widget.onSaveMark != null,
                   marked: widget.marks[_index] != null,
@@ -1490,7 +1511,8 @@ class ComicReaderState extends State<ComicReaderView> {
                   strip: ComicThumbnailStrip(
                     key: _stripKey,
                     pages: widget.pages,
-                    currentIndex: _index,
+                    currentIndex: _clamp(_scrubPage ?? _index),
+                    scrubbing: _scrubPage != null,
                     mode: prefs.mode,
                     loadBytes: _loadThumbnailBytes,
                     schedule: widget.loader == null ? _scheduleThumbnail : null,
@@ -1853,9 +1875,8 @@ class _ComicChaptersSheet extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Material(
       key: const ValueKey('comic-chapters-sheet'),
-      color: scheme.surface,
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      clipBehavior: Clip.antiAlias,
+      // The sheet already paints and clips the surface around the drag handle.
+      type: MaterialType.transparency,
       child: SafeArea(
         top: false,
         child: Column(
@@ -1900,6 +1921,7 @@ class _ComicChaptersSheet extends StatelessWidget {
             Expanded(
               child: ListView.builder(
                 key: const ValueKey('comic-chapters-list'),
+                padding: const EdgeInsets.only(bottom: 12),
                 itemCount: chapters.length,
                 itemBuilder: (context, slot) {
                   final info = chapters[slot];
@@ -2192,7 +2214,7 @@ class _ComicBottomBar extends StatelessWidget {
                       icon: marked
                           ? CupertinoIcons.bookmark_fill
                           : CupertinoIcons.bookmark,
-                      label: marked ? '已标记' : '标记',
+                      label: marked ? '已加书签' : '书签',
                       highlighted: marked,
                       onPressed: onOpenMark,
                     ),
@@ -2226,6 +2248,7 @@ class _ComicBottomBar extends StatelessWidget {
                       onCommitted: (value) => onJump(value.round()),
                       inline: true,
                       showLabels: false,
+                      absoluteDrag: true,
                     ),
                   ),
                 ],
@@ -2352,18 +2375,14 @@ class _ComicMarkSheetState extends State<_ComicMarkSheet> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        8,
-        20,
-        16 + MediaQuery.viewInsetsOf(context).bottom,
-      ),
+      // The overlay already excludes the keyboard and system insets.
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
       child: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            const ArchiveSection(title: '页面标记', code: 'COMIC / MARK'),
+            const ArchiveSection(title: '页面书签', code: 'COMIC / BOOKMARK'),
             const SizedBox(height: 8),
             TextField(
               key: const ValueKey('comic-mark-input'),
@@ -2374,7 +2393,7 @@ class _ComicMarkSheetState extends State<_ComicMarkSheet> {
               onSubmitted: (_) => _save(),
               style: TextStyle(color: scheme.onSurface, fontSize: 15),
               decoration: InputDecoration(
-                labelText: '标记名称（可选）',
+                labelText: '书签名称（可选）',
                 hintText: '例如：第 3 话、目录、彩页',
                 errorStyle: TextStyle(color: scheme.error, fontSize: 11),
                 suffixIcon: IconButton(
@@ -2399,7 +2418,7 @@ class _ComicMarkSheetState extends State<_ComicMarkSheet> {
             ),
             const SizedBox(height: 4),
             AppText(
-              '名称留空时作为普通页签保存；标记会出现在「我的 → 书签」并随备份保留。',
+              '书签可在「我的 → 书签」中查看，并随备份保留。',
               style: TextStyle(
                 fontSize: 12,
                 height: 1.5,
@@ -2421,7 +2440,7 @@ class _ComicMarkSheetState extends State<_ComicMarkSheet> {
                         minimumSize: const Size(0, 46),
                       ),
                       child: const AppText(
-                        '移除标记',
+                        '移除书签',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -2437,7 +2456,7 @@ class _ComicMarkSheetState extends State<_ComicMarkSheet> {
                       minimumSize: const Size(0, 46),
                     ),
                     child: const AppText(
-                      '保存标记',
+                      '保存书签',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),

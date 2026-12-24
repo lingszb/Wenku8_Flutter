@@ -15,8 +15,8 @@ const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
   defaultValue: 'lingszb/zhijian',
 );
-const currentAppVersion = '0.1.6';
-const currentAppBuild = 11;
+const currentAppVersion = '0.1.7';
+const currentAppBuild = 12;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(this.major, this.minor, this.patch, [this.build = 0]);

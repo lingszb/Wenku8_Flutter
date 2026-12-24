@@ -44,6 +44,7 @@ import 'epub_rich_text.dart';
 import 'local_image_layout.dart';
 import 'reader_coordinate_map.dart';
 import 'comic_detection.dart';
+import 'comic_reader_pages.dart';
 
 export 'book_identity.dart' show localBookIdStart, isLocalBook;
 
@@ -526,6 +527,7 @@ ImportedBook _epub(
   bool coverOnly = false,
   bool normalizeMarkup = true,
   ComicProfileBuilder? comicBuilder,
+  Map<int, List<ComicReaderPage>>? comicPages,
 }) {
   final zip = archive ?? boundedZip(input.bytes, maxSize: 1024 * 1024 * 1024);
   final files = {
@@ -892,6 +894,7 @@ ImportedBook _epub(
   final bodies = <String>[];
   final damagedChapters = <int, String>{};
   final leadingIllustrations = <String>[];
+  final leadingComicRows = <({int paragraph, String url})>[];
   final anchors = <String, BookReadingTarget>{};
   final linkTargets = <String>{};
   final leadingAnchors = <String, ({int paragraph, int offset})>{};
@@ -1182,6 +1185,15 @@ ImportedBook _epub(
       // The parsed paragraphs are already in memory while the import reads
       // the archive; accumulate the comic profile without a second disk pass.
       comicBuilder?.addParagraphs(output);
+      // Collect page coordinates from the same parsed paragraphs so the
+      // optional import index never re-reads or decodes chapter bodies.
+      final comicRows = comicPages != null && body.contains('<!--image-->')
+          ? [
+              for (var i = 0; i < output.length; i++)
+                if (readerIllustrationUrl(output[i]) case final url?)
+                  (paragraph: i, url: url),
+            ]
+          : const <({int paragraph, String url})>[];
       final count = output.length;
       output.clear();
       formats.clear();
@@ -1208,6 +1220,12 @@ ImportedBook _epub(
 
       if (unlistedIllustration) {
         if (chapters.isEmpty) {
+          for (final row in comicRows) {
+            leadingComicRows.add((
+              paragraph: leadingParagraphs + row.paragraph,
+              url: row.url,
+            ));
+          }
           leadingIllustrations.add(body);
           for (final e in localAnchors.entries) {
             leadingAnchors[e.key] = (
@@ -1218,6 +1236,21 @@ ImportedBook _epub(
           leadingParagraphs += count;
           localAnchors.clear();
         } else {
+          if (comicRows.isNotEmpty) {
+            final index = chapters.length - 1;
+            final chapterId = chapters.last.id;
+            final list = comicPages![index] ??= <ComicReaderPage>[];
+            for (final row in comicRows) {
+              list.add(
+                ComicReaderPage(
+                  url: row.url,
+                  chapterIndex: index,
+                  chapterId: chapterId,
+                  paragraph: lastBodyParagraphs + row.paragraph,
+                ),
+              );
+            }
+          }
           place(chapters.last.id, lastBodyParagraphs);
           lastBodyParagraphs += count;
           lastBodyBytes += utf8.encode(body).length + 2;
@@ -1235,6 +1268,29 @@ ImportedBook _epub(
       if (leadingIllustrations.isNotEmpty) {
         body = [...leadingIllustrations, body].join('\n\n');
         leadingIllustrations.clear();
+      }
+      if ((leadingComicRows.isNotEmpty || comicRows.isNotEmpty) &&
+          comicPages != null) {
+        final index = chapters.length;
+        final chapterId = index + 1;
+        final list = <ComicReaderPage>[
+          for (final row in leadingComicRows)
+            ComicReaderPage(
+              url: row.url,
+              chapterIndex: index,
+              chapterId: chapterId,
+              paragraph: row.paragraph,
+            ),
+          for (final row in comicRows)
+            ComicReaderPage(
+              url: row.url,
+              chapterIndex: index,
+              chapterId: chapterId,
+              paragraph: leadingParagraphs + row.paragraph,
+            ),
+        ];
+        if (list.isNotEmpty) comicPages[index] = list;
+        leadingComicRows.clear();
       }
       for (final e in leadingAnchors.entries) {
         anchors[e.key] = BookReadingTarget(
@@ -1545,6 +1601,18 @@ ImportedBook _epub(
   if (chapters.isEmpty && leadingIllustrations.isNotEmpty) {
     final body = leadingIllustrations.join('\n\n');
     chapters.add(const NovelChapter('插图', '', id: 1));
+    if (comicPages != null && leadingComicRows.isNotEmpty) {
+      comicPages[0] = [
+        for (final row in leadingComicRows)
+          ComicReaderPage(
+            url: row.url,
+            chapterIndex: 0,
+            chapterId: 1,
+            paragraph: row.paragraph,
+          ),
+      ];
+      leadingComicRows.clear();
+    }
     origins.add('illustrations-only');
     for (final e in leadingAnchors.entries) {
       anchors[e.key] = BookReadingTarget(
@@ -1799,6 +1867,7 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
     final media = <String, String>{};
     final imageDimensions = <String, LocalBookImageDimensions>{};
     final comicBuilder = ComicProfileBuilder();
+    final comicPages = isEpub ? <int, List<ComicReaderPage>>{} : null;
     late ImportedBook parsed;
     if (isEpub) {
       buffer = document?.open();
@@ -1885,6 +1954,7 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
         },
         recordImages: recordImages,
         comicBuilder: comicBuilder,
+        comicPages: comicPages,
         saveBody: (index, body) {
           flushChapter();
           chapterId = index;
@@ -2084,17 +2154,38 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
     }
     Map<String, Object?>? comicRecord;
     if (parsed.damagedChapters.isEmpty && parsed.damagedResources.isEmpty) {
-      final signature = await _folderComicChapterSignature(
+      final stamps = await _folderComicChapterStamps(
         staging.path,
         parsed.novel.chapters,
       );
-      if (signature != null) {
+      if (stamps != null) {
+        final chapters = parsed.novel.chapters;
+        final revision = _comicSourceRevision(source);
+        final profile = comicBuilder.build();
         comicRecord = _StoredComicProfile(
-          revision: _comicSourceRevision(source),
-          chapterCount: parsed.novel.chapters.length,
-          chapterSignature: signature,
-          profile: comicBuilder.build(),
+          revision: revision,
+          chapterCount: chapters.length,
+          chapterSignature: _hashComicChapterStamps([
+            for (var i = 0; i < chapters.length; i++)
+              '${chapters[i].id}:${stamps[i]}',
+          ]),
+          profile: profile,
         ).toJson();
+        if (comicPages != null &&
+            comicPages.isNotEmpty &&
+            detectComic(_comicWithSignals(parsed.novel, profile)).isComic) {
+          try {
+            await _writeImportedComicPageCache(
+              folder: staging.path,
+              revision: revision,
+              chapters: chapters,
+              pages: comicPages,
+              stamps: stamps,
+            );
+          } catch (_) {
+            // The page index is optional; source reading remains available.
+          }
+        }
       }
     }
     Map<String, Object?> recordMap() => {
@@ -2528,6 +2619,8 @@ class LocalBookStore extends ChangeNotifier
   final Map<int, Novel> _books = {};
   final Map<int, ComicProfile> _comicProfiles = {};
   final Map<int, _StoredComicProfile> _storedComicProfiles = {};
+  final Map<int, _ComicPageCacheState> _comicPageCaches = {};
+  final Map<int, Future<void>> _comicPageWrites = {};
   final _comicLocalGate = _ComicScanGate(4);
   final _comicSerialGate = _ComicScanGate(1);
   final Map<int, Map<String, dynamic>> _sources = {};
@@ -3068,6 +3161,8 @@ class LocalBookStore extends ChangeNotifier
       ..clear()
       ..addAll(loaded.sources);
     _comicProfiles.clear();
+    _comicPageCaches.clear();
+    _comicPageWrites.clear();
     _storedComicProfiles
       ..clear()
       ..addAll(loaded.comicProfiles);
@@ -3243,6 +3338,7 @@ class LocalBookStore extends ChangeNotifier
         _books[imported.id] = imported.novel!;
         _sources[imported.id] = imported.source!;
         _comicProfiles.remove(imported.id);
+        _comicPageCaches.remove(imported.id);
         if (_decodeStoredComicProfile(imported.comicProfile)
             case final stored?) {
           _storedComicProfiles[imported.id] = stored;
@@ -3416,6 +3512,7 @@ class LocalBookStore extends ChangeNotifier
         if (await next.exists()) await next.delete();
       }
       _sources[id] = changedSource;
+      _comicPageCaches.remove(id);
     });
     _writes = work;
     await work;
@@ -3933,6 +4030,106 @@ class LocalBookStore extends ChangeNotifier
     );
   }
 
+  /// A validated in-process profile can route a repeat visit before frame one.
+  bool? cachedComicDecision(int id, ComicDetectionThresholds thresholds) {
+    final profile = _comicProfiles[id];
+    final novel = _books[id];
+    if (profile == null || novel == null || _disposed) return null;
+    return detectComic(
+      _comicWithSignals(novel, profile),
+      thresholds: thresholds,
+    ).isComic;
+  }
+
+  /// A paint hint only. Opening still validates the chapter on disk.
+  List<ComicReaderPage>? peekComicChapter(int id, int chapterId) {
+    final state = _comicPageCaches[id];
+    if (state == null || _disposed || !_comicCacheRefsCurrent(id, state)) {
+      return null;
+    }
+    final index = state.bookRef!.chapters.indexWhere((c) => c.id == chapterId);
+    final entry = state.entries[index];
+    return entry?.chapterId == chapterId ? entry?.pages : null;
+  }
+
+  // The shelf can be covered or disposed while the reader takes over.
+  // Keep one store-owned request until the remaining chapters settle.
+  ({Novel book, int chapter, Future<_ComicPageCacheRead> result})?
+  _warmingComic;
+
+  Future<List<ComicReaderPage>?> warmComicChapter(Novel book, int index) async {
+    if (_disposed ||
+        index < 0 ||
+        index >= book.chapters.length ||
+        !identical(this.book(book.id), book)) {
+      return null;
+    }
+    final chapter = book.chapters[index].id;
+    final request = openComicPageCache(book.id, priorityChapterId: chapter);
+    _warmingComic = (book: book, chapter: chapter, result: request);
+    void release() {
+      if (identical(_warmingComic?.result, request)) _warmingComic = null;
+    }
+
+    try {
+      final opened = await request;
+      if (opened.remaining case final remaining?) {
+        unawaited(
+          remaining.then<void>(
+            (_) => release(),
+            onError: (Object _) => release(),
+          ),
+        );
+      } else {
+        release();
+      }
+      return opened.pages[index];
+    } catch (_) {
+      release();
+      return null;
+    }
+  }
+
+  /// Opens the persistent comic page index for [id], validating the priority
+  /// chapter first. Cached pages keep their exact source coordinates.
+  Future<
+    ({
+      Map<int, List<ComicReaderPage>> pages,
+      Future<Map<int, List<ComicReaderPage>>>? remaining,
+    })
+  >
+  openComicPageCache(
+    int id, {
+    int? priorityChapterId,
+    bool Function()? cancelled,
+  }) {
+    final warm = _warmingComic;
+    if (warm != null &&
+        warm.book.id == id &&
+        warm.chapter == priorityChapterId &&
+        identical(book(id), warm.book) &&
+        !_disposed) {
+      return warm.result;
+    }
+    return _comicOpenPageCacheImpl(
+      id,
+      priorityChapterId: priorityChapterId,
+      cancelled: cancelled,
+    );
+  }
+
+  /// Returns every still-valid cached comic chapter page for [id].
+  Future<Map<int, List<ComicReaderPage>>> readComicPageCache(
+    int id, {
+    bool Function()? cancelled,
+  }) => _comicReadPageCacheImpl(id, cancelled: cancelled);
+
+  /// Persists newly parsed comic chapters into the book's local cache.
+  Future<void> writeComicPageChapters(
+    int id,
+    Map<int, List<ComicReaderPage>> chapters,
+  ) => _comicWritePageChaptersImpl(id, chapters);
+
   Future<void> remove(int id) async {
     final work = _writes.catchError((Object _) {}).then((_) async {
       final series = _series[id];
@@ -3977,6 +4174,8 @@ class LocalBookStore extends ChangeNotifier
         _sources.remove(value);
         _linkedIndices.remove(value);
         _comicProfiles.remove(value);
+        _comicPageCaches.remove(value);
+        _comicPageWrites.remove(value);
         _storedComicProfiles.remove(value);
         if (reference != null) await _releaseUnusedTextReference(reference);
         _coveredBooks.remove(value);

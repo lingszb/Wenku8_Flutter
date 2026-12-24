@@ -308,6 +308,12 @@ class ComicChapterInfo {
 /// decode are marked [ComicChapterStatus.failed] and skipped; empty chapters
 /// load with zero pages.
 ///
+/// [cached] supplies chapters already restored from the book's persistent
+/// local page index. They keep their exact source coordinates and are treated
+/// as fully loaded, so a cold start or reopen reads no cached chapter body.
+/// [onChapterLoaded] persists each newly parsed chapter (never a failed one)
+/// before it is published; persistence failures are ignored.
+///
 /// [onChanged] runs asynchronously (coalesced) after chapter results change.
 /// [onSettled] runs once after the initial load queue drains (and again after
 /// a retry drains) with the failure count. [cancel] stops both callbacks and
@@ -321,12 +327,18 @@ class ComicIncrementalSequence {
     this.targetParagraph = 0,
     int concurrency = 1,
     Map<int, List<ComicReaderPage>> scanned = const {},
+    Map<int, List<ComicReaderPage>> cached = const {},
+    Future<Map<int, List<ComicReaderPage>>>? remainingCache,
+    Future<void> Function(int chapterIndex, List<ComicReaderPage> pages)?
+    onChapterLoaded,
     bool Function()? cancelled,
     void Function(ComicIncrementalSequence sequence)? onChanged,
     void Function(ComicIncrementalSequence sequence)? onSettled,
   }) : _loadBody = loadBody,
        _cancelledByOwner = cancelled,
        _concurrency = concurrency.clamp(1, 4),
+       _remainingCache = remainingCache,
+       _onChapterLoaded = onChapterLoaded,
        _onChanged = onChanged,
        _onSettled = onSettled,
        targetChapterId = targetChapterId {
@@ -336,16 +348,22 @@ class ComicIncrementalSequence {
     _status = List.filled(chapters.length, ComicChapterStatus.pending);
     _pages = List<List<ComicReaderPage>?>.filled(chapters.length, null);
     _remaining = chapters.length;
-    scanned.forEach((index, pages) {
+    // Cached pages are validated against the source chapter before reuse;
+    // freshly scanned detection pages take precedence for the same chapter.
+    final preloaded = <int, List<ComicReaderPage>>{...cached, ...scanned};
+    preloaded.forEach((index, pages) {
       if (index < 0 || index >= chapters.length) return;
       // Only accept pages that belong to this exact source chapter.
       var valid = true;
+      var lastParagraph = -1;
       for (final page in pages) {
         if (page.chapterIndex != index ||
-            page.chapterId != chapters[index].id) {
+            page.chapterId != chapters[index].id ||
+            page.paragraph <= lastParagraph) {
           valid = false;
           break;
         }
+        lastParagraph = page.paragraph;
       }
       if (!valid) return;
       _pages[index] = List.unmodifiable(pages);
@@ -353,6 +371,7 @@ class ComicIncrementalSequence {
       _remaining--;
       if (pages.isNotEmpty) _pageRevision++;
     });
+    if (remainingCache != null) _cacheReady = false;
   }
 
   final Novel novel;
@@ -360,6 +379,10 @@ class ComicIncrementalSequence {
   _loadBody;
   final bool Function()? _cancelledByOwner;
   final int _concurrency;
+  Future<Map<int, List<ComicReaderPage>>>? _remainingCache;
+  bool _cacheReady = true;
+  final Future<void> Function(int chapterIndex, List<ComicReaderPage> pages)?
+  _onChapterLoaded;
   final void Function(ComicIncrementalSequence sequence)? _onChanged;
   final void Function(ComicIncrementalSequence sequence)? _onSettled;
 
@@ -459,12 +482,64 @@ class ComicIncrementalSequence {
         _status[targetChapterIndex] == ComicChapterStatus.loaded ||
         _status[targetChapterIndex] == ComicChapterStatus.failed;
     _maybePublish();
-    if (_allSettled) {
+    if (_allSettled && _cacheReady) {
       _finished = true;
       _maybePublish(forceEmpty: true);
     }
     if (_published != null) _scheduleNotify();
     if (!_finished) _dispatch();
+    _watchRemainingCache();
+  }
+
+  void _watchRemainingCache() {
+    final future = _remainingCache;
+    if (future == null) return;
+    _remainingCache = null;
+    unawaited(
+      future.then(
+        _applyRemainingCache,
+        onError: (Object _) => _applyRemainingCache(const {}),
+      ),
+    );
+  }
+
+  /// Merges chapters whose cached pages finished validating after the
+  /// priority chapter was already shown, then lets truly missing chapters
+  /// load from their source. Never overrides loaded, loading or failed ones.
+  void _applyRemainingCache(Map<int, List<ComicReaderPage>> pages) {
+    if (_cancelled || _cancelledByOwner?.call() == true || _cacheReady) return;
+    final chapters = novel.chapters;
+    pages.forEach((index, pages) {
+      if (index < 0 || index >= _status.length) return;
+      if (_status[index] != ComicChapterStatus.pending) return;
+      var valid = true;
+      var lastParagraph = -1;
+      for (final page in pages) {
+        if (page.chapterIndex != index ||
+            page.chapterId != chapters[index].id ||
+            page.paragraph <= lastParagraph) {
+          valid = false;
+          break;
+        }
+        lastParagraph = page.paragraph;
+      }
+      if (!valid) return;
+      _pages[index] = List.unmodifiable(pages);
+      _status[index] = ComicChapterStatus.loaded;
+      _remaining--;
+      if (pages.isNotEmpty) _pageRevision++;
+    });
+    _cacheReady = true;
+    if (!_targetSettled &&
+        _status[targetChapterIndex] == ComicChapterStatus.loaded) {
+      _targetSettled = true;
+    }
+    final done = _allSettled;
+    if (done) _finished = true;
+    _maybePublish(forceEmpty: done);
+    if (done && _published == null) _published = ComicPageSequence(const []);
+    _scheduleNotify();
+    if (_started && !done) _dispatch();
   }
 
   /// Gives [chapterIndex] priority ahead of the normal outward queue. A
@@ -542,6 +617,9 @@ class ComicIncrementalSequence {
         }
         return;
       }
+      // Validate the rest of the local page index before starting background
+      // source reads, so cached neighbours are not read a second time.
+      if (!_cacheReady) return;
       final next = _nextPending();
       if (next == null) return;
       _beginRead(next);
@@ -568,6 +646,15 @@ class ComicIncrementalSequence {
         chapterIndex: index,
         chapterId: chapter.id,
       );
+      if (_onChapterLoaded case final persist?) {
+        try {
+          await persist(index, List.unmodifiable(parsed));
+        } catch (_) {
+          // The page index is optional cache; a write failure never fails a
+          // readable chapter.
+        }
+        if (!_isCurrent(token)) return;
+      }
     } catch (_) {
       if (!_isCurrent(token)) return;
       failed = true;
@@ -583,7 +670,7 @@ class ComicIncrementalSequence {
       if (pages.isNotEmpty) _pageRevision++;
     }
     if (index == targetChapterIndex) _targetSettled = true;
-    final done = _allSettled;
+    final done = _allSettled && _cacheReady;
     if (done) _finished = true;
     // Build later snapshots only when consumed (at most once per UI frame).
     if (_published == null || done) _maybePublish(forceEmpty: done);

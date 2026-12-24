@@ -285,6 +285,7 @@ abstract final class AppControls {
     int? divisions,
     bool haptics = true,
     bool compact = false,
+    bool absoluteDrag = false,
     ValueChanged<double>? onChangeStart,
     ValueChanged<double>? onChangeEnd,
   }) {
@@ -296,6 +297,7 @@ abstract final class AppControls {
       divisions: divisions,
       haptics: haptics,
       compact: compact,
+      absoluteDrag: absoluteDrag,
       onChanged: onChanged,
       onChangeStart: onChangeStart,
       onChangeEnd: onChangeEnd,
@@ -797,7 +799,9 @@ class _LiquidGlassState extends State<LiquidGlass> {
                   splashFactory: NoSplash.splashFactory,
                   splashColor: Colors.transparent,
                   highlightColor: reduceMotion
-                      ? Theme.of(context).colorScheme.onSurface.withValues(alpha: .08)
+                      ? Theme.of(
+                          context,
+                        ).colorScheme.onSurface.withValues(alpha: .08)
                       : Colors.transparent,
                   hoverColor: Colors.transparent,
                   child: Padding(

@@ -43,7 +43,7 @@ Future<int?> showComicThumbnailOverview({
 );
 
 /// Full-volume overview: a lazy 3+ column grid of every page with a compact
-/// 「全部 / 已标记」 switch. The marked view doubles as a lightweight,
+/// 「全部 / 书签」 switch. The marked view doubles as a lightweight,
 /// OCR-free chapter menu. Pops with the chosen page index.
 class ComicThumbnailOverview extends StatefulWidget {
   const ComicThumbnailOverview({
@@ -163,9 +163,8 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
     final marked = _markedIndices();
     return Material(
       key: const ValueKey('comic-overview'),
-      color: scheme.surface,
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      clipBehavior: Clip.antiAlias,
+      // The parent sheet draws one continuous surface around the drag handle.
+      type: MaterialType.transparency,
       child: SafeArea(
         top: false,
         child: Column(
@@ -225,7 +224,7 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
                   ),
                   _OverviewFilterChip(
                     key: const ValueKey('comic-overview-filter-marked'),
-                    label: '已标记',
+                    label: '书签',
                     count: marked.length,
                     selected: _filter == _ComicOverviewFilter.marked,
                     onTap: () =>
@@ -299,7 +298,7 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
               ),
               const SizedBox(height: 10),
               AppText(
-                '还没有标记页面',
+                '还没有书签',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 14,
@@ -309,7 +308,7 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
               ),
               const SizedBox(height: 4),
               AppText(
-                '阅读时点击菜单中的「标记」，可为各话或彩页加上名称。',
+                '阅读时点击菜单中的「书签」，可为各话或彩页加上名称。',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 12,

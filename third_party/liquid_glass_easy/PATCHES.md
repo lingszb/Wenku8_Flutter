@@ -195,3 +195,8 @@ thumb deformation and settling springs are unchanged.
 Slider cancellation settles to the last preview rather than interpreting a
 short cancelled drag as a new track tap. A vertical switch cancellation does
 not toggle. Both controls retain one gesture team through their rebuilds.
+
+## Comic reader seeking
+
+LiquidGlassSlider accepts an opt-in absoluteDrag flag for seeking by pointer
+position on the track. Other controls retain relative drag behavior.

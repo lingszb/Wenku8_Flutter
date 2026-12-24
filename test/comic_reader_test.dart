@@ -10,8 +10,10 @@ import 'package:wenku8_flutter/catalog.dart';
 import 'package:wenku8_flutter/comic_detection.dart';
 import 'package:wenku8_flutter/comic_reader_view.dart';
 import 'package:wenku8_flutter/library_state.dart';
+import 'package:wenku8_flutter/local_book_media.dart';
 import 'package:wenku8_flutter/local_books.dart';
 import 'package:wenku8_flutter/local_library_preferences.dart';
+import 'package:wenku8_flutter/local_library_page.dart';
 import 'package:wenku8_flutter/offline_cache.dart';
 import 'package:wenku8_flutter/offline_repository.dart';
 import 'package:wenku8_flutter/pages.dart';
@@ -38,6 +40,63 @@ Novel _book(List<NovelChapter> chapters) => Novel(
 );
 
 Future<Uint8List?> _okLoader(String url) async => _png;
+
+const _cacheBookId = 0x60000301;
+
+Future<({Directory root, int bookId})> _comicCacheFixture({
+  int chapterCount = 3,
+  Map<int, String>? bodies,
+}) async {
+  final previousRoot = LocalBookMedia.root;
+  addTearDown(() => LocalBookMedia.root = previousRoot);
+  final temp = await Directory('.tmp/verification').create(recursive: true);
+  final root = await temp.createTemp('comic-page-cache-');
+  final chapters = [
+    for (var i = 0; i < chapterCount; i++)
+      NovelChapter('第${i + 1}页', '', id: 500 + i),
+  ];
+  final novel = Novel(
+    id: _cacheBookId,
+    title: '缓存测试漫画',
+    author: '作者',
+    genre: '',
+    summary: '',
+    colors: const [],
+    chapters: chapters,
+  );
+  final folder = Directory('${root.path}/$_cacheBookId');
+  await folder.create(recursive: true);
+  await File('${folder.path}/book.json').writeAsString(
+    jsonEncode({
+      'version': 1,
+      'novel': novel.toSnapshot(),
+      'source': {
+        'name': 'comic.txt',
+        'digest': 'a' * 64,
+        'parser': 2,
+        'richText': 1,
+        'importedAt': 1,
+      },
+      'chapters': [
+        for (final chapter in chapters)
+          {
+            'id': chapter.id,
+            'title': chapter.title,
+            'volumeId': 0,
+            'volumeTitle': '',
+          },
+      ],
+    }),
+    flush: true,
+  );
+  for (var i = 0; i < chapterCount; i++) {
+    await File('${folder.path}/c${chapters[i].id}.txt').writeAsString(
+      bodies?[i] ?? _imageParagraph(_localUrl(i + 1)),
+      flush: true,
+    );
+  }
+  return (root: root, bookId: _cacheBookId);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -725,6 +784,244 @@ void main() {
     });
   });
 
+  group('comic page cache', () {
+    test(
+      'persists pages in the book folder and reuses them after cold start',
+      () async {
+        final fixture = await _comicCacheFixture(
+          chapterCount: 3,
+          bodies: {
+            0: _richBody([
+              _imageParagraph(_localUrl(1)),
+              'caption',
+              _imageParagraph(_localUrl(2)),
+            ]),
+            1: _imageParagraph(_localUrl(3)),
+            2: '纯文字无图',
+          },
+        );
+        addTearDown(() async {
+          if (await fixture.root.exists()) {
+            await fixture.root.delete(recursive: true);
+          }
+        });
+        LocalBookStore? store = LocalBookStore(fixture.root);
+        addTearDown(() => store?.dispose());
+        await store.load();
+        expect(await store.readComicPageCache(fixture.bookId), isEmpty);
+        await store.writeComicPageChapters(fixture.bookId, {
+          0: comicPagesFromParagraphs(
+            paragraphs: [
+              _imageParagraph(_localUrl(1)),
+              'caption',
+              _imageParagraph(_localUrl(2)),
+            ],
+            chapterIndex: 0,
+            chapterId: 500,
+          ),
+          1: comicPagesFromParagraphs(
+            paragraphs: [_imageParagraph(_localUrl(3))],
+            chapterIndex: 1,
+            chapterId: 501,
+          ),
+          2: comicPagesFromParagraphs(
+            paragraphs: ['纯文字无图'],
+            chapterIndex: 2,
+            chapterId: 502,
+          ),
+        });
+        expect(
+          File(
+            '${fixture.root.path}/${fixture.bookId}/comic-pages.jsonl',
+          ).existsSync(),
+          isTrue,
+        );
+        store.dispose();
+        store = LocalBookStore(fixture.root);
+        await store.load();
+        final opened = await store.openComicPageCache(
+          fixture.bookId,
+          priorityChapterId: 501,
+        );
+        expect(opened.pages.keys, [1]);
+        final ready = Completer<void>();
+        final reads = <int>[];
+        final sequence = ComicIncrementalSequence(
+          novel: store.book(fixture.bookId)!,
+          targetChapterId: 501,
+          cached: opened.pages,
+          remainingCache: opened.remaining,
+          loadBody: (index, _) async {
+            reads.add(index);
+            return '';
+          },
+          onSettled: (_) => ready.complete(),
+        )..start();
+        expect(sequence.snapshot!.pages.single.chapterId, 501);
+        expect(sequence.isComplete, isFalse);
+        await ready.future;
+        expect(sequence.snapshot!.pages.map((page) => page.chapterId), [
+          500,
+          500,
+          501,
+        ]);
+        expect(reads, isEmpty);
+        // Reopening again should retain all the validated chapters.
+        final cached = await store.readComicPageCache(fixture.bookId);
+        expect(cached.keys.toSet(), {0, 1, 2});
+        expect(
+          cached[0]!.map(
+            (p) => (p.chapterIndex, p.chapterId, p.paragraph, p.url),
+          ),
+          [(0, 500, 0, _localUrl(1)), (0, 500, 2, _localUrl(2))],
+        );
+        expect(cached[1]!.single.url, _localUrl(3));
+        expect(cached[2], isEmpty);
+      },
+    );
+
+    test(
+      'invalidates changed chapters, stale source revisions and corrupt cache',
+      () async {
+        final fixture = await _comicCacheFixture(chapterCount: 2);
+        addTearDown(() async {
+          if (await fixture.root.exists()) {
+            await fixture.root.delete(recursive: true);
+          }
+        });
+        LocalBookStore? store = LocalBookStore(fixture.root);
+        addTearDown(() => store?.dispose());
+        await store.load();
+        List<ComicReaderPage> page(int index, String url) => [
+          ComicReaderPage(
+            url: url,
+            chapterIndex: index,
+            chapterId: 500 + index,
+            paragraph: 0,
+          ),
+        ];
+        await store.writeComicPageChapters(fixture.bookId, {
+          0: page(0, _localUrl(1)),
+          1: page(1, _localUrl(2)),
+        });
+        final folder = '${fixture.root.path}/${fixture.bookId}';
+        final changed = File('$folder/c501.txt');
+        await changed.writeAsString(
+          _richBody([_imageParagraph(_localUrl(99)), 'changed']),
+          flush: true,
+        );
+        await changed.setLastModified(
+          DateTime.now().add(const Duration(seconds: 5)),
+        );
+        final partial = await store.readComicPageCache(fixture.bookId);
+        expect(partial.keys, [0]);
+        expect(partial[0]!.single.url, _localUrl(1));
+        await store.writeComicPageChapters(fixture.bookId, {
+          1: page(1, _localUrl(99)),
+        });
+        final refreshed = await store.readComicPageCache(fixture.bookId);
+        expect(refreshed.keys.toSet(), {0, 1});
+        expect(refreshed[1]!.single.url, _localUrl(99));
+
+        await File(
+          '$folder/comic-pages.jsonl',
+        ).writeAsString('{broken\nnot json', flush: true);
+        store.dispose();
+        store = LocalBookStore(fixture.root);
+        await store.load();
+        expect(await store.readComicPageCache(fixture.bookId), isEmpty);
+        await store.writeComicPageChapters(fixture.bookId, {
+          0: page(0, _localUrl(1)),
+        });
+        final rebuilt = await store.readComicPageCache(fixture.bookId);
+        expect(rebuilt.keys, [0]);
+
+        final record =
+            jsonDecode(await File('$folder/book.json').readAsString())
+                as Map<String, dynamic>;
+        (record['source'] as Map<String, dynamic>)['parser'] = 3;
+        await File(
+          '$folder/book.json',
+        ).writeAsString(jsonEncode(record), flush: true);
+        store.dispose();
+        store = LocalBookStore(fixture.root);
+        await store.load();
+        expect(await store.readComicPageCache(fixture.bookId), isEmpty);
+      },
+    );
+
+    test('damaged chapters stay uncached and recover on retry', () async {
+      final fixture = await _comicCacheFixture(
+        chapterCount: 3,
+        bodies: {
+          0: _imageParagraph(_localUrl(1)),
+          1: 'image\n\n<!--reader-rich-v1:!!!-->',
+          2: _imageParagraph(_localUrl(3)),
+        },
+      );
+      addTearDown(() async {
+        if (await fixture.root.exists()) {
+          await fixture.root.delete(recursive: true);
+        }
+      });
+      final store = LocalBookStore(fixture.root);
+      addTearDown(store.dispose);
+      await store.load();
+      final book = store.book(fixture.bookId)!;
+      final firstSettled = Completer<void>();
+      final first = ComicIncrementalSequence(
+        novel: book,
+        loadBody: (_, chapter) => store.chapterContent(fixture.bookId, chapter),
+        cached: await store.readComicPageCache(fixture.bookId),
+        onChapterLoaded: (index, pages) =>
+            store.writeComicPageChapters(fixture.bookId, {index: pages}),
+        targetChapterId: 500,
+        concurrency: 2,
+        onSettled: (_) {
+          if (!firstSettled.isCompleted) firstSettled.complete();
+        },
+      );
+      first.start();
+      await firstSettled.future;
+      expect(first.failedChapters, 1);
+      expect(first.snapshot!.pages.map((p) => p.chapterId), [500, 502]);
+      expect((await store.readComicPageCache(fixture.bookId)).keys.toSet(), {
+        0,
+        2,
+      });
+
+      final repaired = File('${fixture.root.path}/${fixture.bookId}/c501.txt');
+      await repaired.writeAsString(_imageParagraph(_localUrl(51)), flush: true);
+      await repaired.setLastModified(
+        DateTime.now().add(const Duration(seconds: 5)),
+      );
+      final reads = <int>[];
+      final retrySettled = Completer<void>();
+      final retry = ComicIncrementalSequence(
+        novel: book,
+        loadBody: (index, chapter) {
+          reads.add(index);
+          return store.chapterContent(fixture.bookId, chapter);
+        },
+        cached: await store.readComicPageCache(fixture.bookId),
+        onChapterLoaded: (index, pages) =>
+            store.writeComicPageChapters(fixture.bookId, {index: pages}),
+        targetChapterId: 501,
+        concurrency: 2,
+        onSettled: (_) {
+          if (!retrySettled.isCompleted) retrySettled.complete();
+        },
+      );
+      retry.start();
+      await retrySettled.future;
+      expect(reads, [1], reason: 'cached healthy chapters are not reread');
+      expect(retry.failedChapters, 0);
+      final after = await store.readComicPageCache(fixture.bookId);
+      expect(after.keys.toSet(), {0, 1, 2});
+      expect(after[1]!.single.url, _localUrl(51));
+    });
+  });
+
   group('ComicReaderPreferences', () {
     test('defaults, serialization and tolerant decoding', () {
       const defaults = ComicReaderPreferences();
@@ -1399,6 +1696,8 @@ void main() {
       ComicReaderPreferences? comicPrefs,
       Map<int, Completer<void>>? chapterGates,
       bool omnibus = false,
+      bool cachePages = false,
+      Map<int, List<ComicReaderPage>>? pageCache,
     }) async {
       SharedPreferences.setMockInitialValues({});
       final raw = await SharedPreferences.getInstance();
@@ -1407,6 +1706,8 @@ void main() {
       store = _FakeLocalStore(book, bodies: bodies ?? const {});
       store.chapterGates = chapterGates ?? const {};
       store.omnibus = omnibus;
+      store.usePageCache = cachePages;
+      if (pageCache != null) store.cachedPages.addAll(pageCache);
       addTearDown(store.dispose);
       final cacheRoot = Directory('.tmp/verification')
         ..createSync(recursive: true);
@@ -1849,6 +2150,161 @@ void main() {
     );
 
     testWidgets(
+      'recent comic on shelf paints pixels on first ReaderPage frame',
+      (tester) async {
+        final book = routingBook(List.generate(2, chapter));
+        final store = _FakeLocalStore(book, bodies: const {})
+          ..usePageCache = true;
+        const url = 'cached-image:shelf-resume';
+        store.cachedPages[1] = const [
+          ComicReaderPage(
+            url: url,
+            chapterIndex: 1,
+            chapterId: 501,
+            paragraph: 2,
+          ),
+        ];
+        final cache = ReaderIllustrationCache.shared;
+        final old = cache.offlineReader;
+        var reads = 0;
+        cache.offlineReader = (_) async {
+          reads++;
+          return _png;
+        };
+        SharedPreferences.setMockInitialValues({});
+        final state = LibraryState(await SharedPreferences.getInstance());
+        final dir = Directory('.tmp/verification')..createSync(recursive: true);
+        final root = dir.createTempSync('shelf-warm-');
+        final repo = _QuietOfflineRepository(
+          cache: OfflineCacheStore(root),
+          local: store,
+        );
+        addTearDown(() {
+          cache.offlineReader = old;
+          cache.evict(url);
+          repo.dispose();
+          store.dispose();
+          state.dispose();
+          root.deleteSync(recursive: true);
+        });
+        await state.organization.setComicModeOverride(
+          book.id,
+          ComicModeOverride.comic,
+        );
+        await state.savePosition(
+          novel: book,
+          chapter: 1,
+          offset: 0,
+          maximum: 1,
+          width: 390,
+          paragraphIndex: 2,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: LocalLibraryPage(
+                books: store,
+                state: state,
+                repository: repo,
+                showcase: true,
+                onOpen: (_, _) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(state.lastReadAt(book.id), greaterThan(0));
+        expect(reads, 1);
+        for (var i = 0; i < 20; i++) {
+          if (PaintingBinding.instance.imageCache
+              .statusForKey(MemoryImage(_png))
+              .keepAlive) {
+            break;
+          }
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        expect(cache.peek(url), isNotNull);
+        final recent = find.byKey(ValueKey('shelf-recent-${book.id}'));
+        await tester.ensureVisible(recent);
+        await tester.pump();
+        await tester.tap(recent);
+        await tester.pump();
+        expect(
+          find.byType(ReaderLoaderPage, skipOffstage: false),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(
+            const ValueKey('comic-pages-loading'),
+            skipOffstage: false,
+          ),
+          findsNothing,
+        );
+        final pixels = find.descendant(
+          of: find.byKey(
+            const ValueKey('comic-image-$url'),
+            skipOffstage: false,
+          ),
+          matching: find.byType(RawImage, skipOffstage: false),
+          skipOffstage: false,
+        );
+        expect(tester.widget<RawImage>(pixels).image, isNotNull);
+        // The navigator initially lays out the incoming route offstage.
+        // Check the next visible frame too, with normal finder visibility.
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(find.byType(ReaderLoaderPage), findsOneWidget);
+        final visible = find.descendant(
+          of: find.byKey(const ValueKey('comic-image-$url')),
+          matching: find.byType(RawImage),
+        );
+        expect(tester.widget<RawImage>(visible).image, isNotNull);
+        expect(reads, 1);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'reopening uses the local page index without rereading chapters',
+      (tester) async {
+        final book = routingBook(List.generate(6, chapter));
+        await boot(
+          tester,
+          book: book,
+          override: ComicModeOverride.comic,
+          bodies: imageBodies(6),
+          seedPosition: (chapter: 3, paragraph: 0),
+          cachePages: true,
+        );
+        expect(store.readOrder.length, 6);
+        expect(store.cachedPages.length, 6);
+        final cached = {
+          for (final entry in store.cachedPages.entries)
+            entry.key: List<ComicReaderPage>.from(entry.value),
+        };
+        await boot(
+          tester,
+          book: book,
+          override: ComicModeOverride.comic,
+          bodies: const {},
+          seedPosition: (chapter: 3, paragraph: 0),
+          cachePages: true,
+          pageCache: cached,
+        );
+        expect(store.readOrder, isEmpty);
+        final view = tester.widget<ComicReaderView>(
+          find.byType(ComicReaderView),
+        );
+        expect(view.pages.length, 6);
+        expect(view.initialIndex, 3);
+        expect(view.pages[3]!.chapterId, 503);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
       'linked and omnibus books keep comic chapter reads at concurrency 1',
       (tester) async {
         await boot(
@@ -2137,9 +2593,52 @@ class _FakeLocalStore extends LocalBookStore {
   final List<int> readOrder = [];
   int activeReads = 0;
   int maxActiveReads = 0;
+  bool usePageCache = false;
+  final Map<int, List<ComicReaderPage>> cachedPages = {};
+
+  @override
+  List<ComicReaderPage>? peekComicChapter(int id, int chapterId) =>
+      cachedPages[_book.chapters.indexWhere((c) => c.id == chapterId)];
 
   @override
   bool isOmnibus(int id) => omnibus || super.isOmnibus(id);
+
+  @override
+  Future<Map<int, List<ComicReaderPage>>> readComicPageCache(
+    int id, {
+    bool Function()? cancelled,
+  }) async {
+    if (!usePageCache || id != _book.id) return const {};
+    return {
+      for (final entry in cachedPages.entries)
+        entry.key: List<ComicReaderPage>.unmodifiable(entry.value),
+    };
+  }
+
+  @override
+  Future<
+    ({
+      Map<int, List<ComicReaderPage>> pages,
+      Future<Map<int, List<ComicReaderPage>>>? remaining,
+    })
+  >
+  openComicPageCache(
+    int id, {
+    int? priorityChapterId,
+    bool Function()? cancelled,
+  }) async => (
+    pages: await readComicPageCache(id, cancelled: cancelled),
+    remaining: null,
+  );
+
+  @override
+  Future<void> writeComicPageChapters(
+    int id,
+    Map<int, List<ComicReaderPage>> chapters,
+  ) async {
+    if (!usePageCache || id != _book.id) return;
+    cachedPages.addAll(chapters);
+  }
 
   @override
   List<Novel> get books => [_book];
