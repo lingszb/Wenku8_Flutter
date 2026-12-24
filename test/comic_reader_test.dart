@@ -44,6 +44,144 @@ void main() {
 
   group('comicReaderPages', () {
     test(
+      'bounded reads keep source order despite failures and reversed completion',
+      () async {
+        final gates = List.generate(4, (_) => Completer<String>());
+        final reads = <int>[];
+        final pending = buildComicPageSequence(
+          novel: _book(
+            List.generate(12, (i) => NovelChapter('$i', '', id: 100 + i)),
+          ),
+          concurrentReads: 4,
+          loadBody: (i, _) async {
+            reads.add(i);
+            if (i < 4) return gates[i].future;
+            return _imageParagraph(_localUrl(i));
+          },
+        );
+        expect(reads, [0, 1, 2, 3]);
+        for (var i = 3; i >= 0; i--) {
+          if (i == 2) {
+            gates[i].completeError(const FormatException('damaged'));
+          } else {
+            gates[i].complete(_imageParagraph(_localUrl(i)));
+          }
+        }
+        final result = await pending;
+        expect(result.unreadableChapters, 1);
+        expect(result.pages.map((p) => p.chapterIndex), [
+          0,
+          1,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+        ]);
+        expect(reads.length, 12);
+      },
+    );
+
+    test('cancelled readers stop dispatching queued local files', () async {
+      final gate = Completer<String>();
+      var reads = 0;
+      var cancelled = false;
+      final pending = buildComicPageSequence(
+        novel: _book(
+          List.generate(100, (i) => NovelChapter('$i', '', id: 100 + i)),
+        ),
+        concurrentReads: 4,
+        cancelled: () => cancelled,
+        loadBody: (i, _) {
+          reads++;
+          return gate.future;
+        },
+      );
+      expect(reads, 4);
+      cancelled = true;
+      gate.complete(_imageParagraph(_localUrl(1)));
+      expect((await pending).isEmpty, isTrue);
+      expect(reads, 4);
+    });
+    test(
+      'small partially scanned book previews target before remaining reads',
+      () async {
+        final novel = _book(
+          List.generate(3, (i) => NovelChapter('$i', '', id: 1000 + i)),
+        );
+        final reads = <int>[];
+        var shown = false;
+        await buildComicPageSequence(
+          novel: novel,
+          priorityChapterId: 1002,
+          scanned: const {0: []},
+          loadBody: (i, _) async {
+            reads.add(i);
+            return _imageParagraph(_localUrl(i));
+          },
+          onPreview: (_) {
+            expect(reads, [2]);
+            shown = true;
+          },
+        );
+        expect(shown, isTrue);
+        expect(reads, [2, 1]);
+      },
+    );
+    test(
+      '1000 chapters: priority page first, one read each, source order preserved',
+      () async {
+        final novel = _book(
+          List.generate(1000, (i) => NovelChapter('$i', '', id: 1000 + i)),
+        );
+        final reads = <int>[];
+        var previewAt = 0;
+        final sequence = await buildComicPageSequence(
+          novel: novel,
+          priorityChapterId: 1875,
+          loadBody: (i, _) async {
+            reads.add(i);
+            return _imageParagraph(_localUrl(i));
+          },
+          onPreview: (preview) {
+            previewAt = reads.length;
+            expect(preview[0]!.chapterIndex, 875);
+          },
+        );
+        expect(previewAt, 1);
+        expect(reads.first, 875);
+        expect(reads.toSet().length, 1000);
+        expect(reads.length, 1000);
+        expect(sequence[875]!.chapterId, 1875);
+        expect(sequence.length, 1000);
+      },
+    );
+
+    test(
+      'cancelled scan neither reads more chapters nor publishes a preview',
+      () async {
+        var reads = 0;
+        final result = await buildComicPageSequence(
+          novel: _book(
+            List.generate(100, (i) => NovelChapter('$i', '', id: 100 + i)),
+          ),
+          priorityChapterId: 140,
+          cancelled: () => reads > 0,
+          onPreview: (_) => fail('stale preview'),
+          loadBody: (i, _) async {
+            reads++;
+            return _imageParagraph(_localUrl(i));
+          },
+        );
+        expect(reads, 1);
+        expect(result.isEmpty, isTrue);
+      },
+    );
+    test(
       'flattens single-chapter multi-image and per-chapter image pages',
       () async {
         final chapters = <NovelChapter>[
@@ -193,6 +331,400 @@ void main() {
     });
   });
 
+  group('ComicIncrementalSequence', () {
+    Novel bookOf(int count) => _book(
+      List.generate(count, (i) => NovelChapter('第${i + 1}章', '', id: 100 + i)),
+    );
+
+    Future<void> flushMicrotasks() async {
+      for (var i = 0; i < 8; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    test(
+      'target chapter loads first alone, then outward c+1/c-1 order with bounded concurrency',
+      () async {
+        final novel = bookOf(12);
+        final started = <int>[];
+        final gates = List.generate(12, (_) => Completer<String>());
+        final snapshots = <int>[];
+        final settled = <int>[];
+        final manager = ComicIncrementalSequence(
+          novel: novel,
+          loadBody: (index, _) {
+            started.add(index);
+            return gates[index].future;
+          },
+          targetChapterId: 105,
+          targetParagraph: 0,
+          concurrency: 99, // clamped to 4
+          onChanged: (sequence) {
+            snapshots.add(sequence.snapshot?.length ?? -1);
+          },
+          onSettled: (sequence) => settled.add(sequence.failedChapters),
+        );
+        manager.start();
+        expect(started, [5], reason: 'target chapter is read alone first');
+        expect(manager.snapshot, isNull);
+        expect(manager.chapters[5].status, ComicChapterStatus.loading);
+        expect(manager.chapters[0].status, ComicChapterStatus.pending);
+
+        gates[5].complete(_imageParagraph(_localUrl(5)));
+        await flushMicrotasks();
+        expect(manager.snapshot!.length, 1, reason: 'only known pages count');
+        expect(manager.snapshot![0]!.chapterId, 105);
+        expect(manager.chapters[5].pageCount, 1);
+        expect(manager.chapters[0].pageCount, 0);
+        expect(started, [
+          5,
+          6,
+          4,
+          7,
+          3,
+        ], reason: 'target first, then c+1, c-1, c+2, c-2 (four concurrent)');
+        // Four active background reads stay bounded; no extra start occurs.
+        await flushMicrotasks();
+        expect(started, [5, 6, 4, 7, 3]);
+
+        // A newly loaded earlier chapter inserts before the target in source
+        // order and updates the real known page count.
+        gates[4].complete(
+          _richBody([
+            _imageParagraph(_localUrl(40)),
+            _imageParagraph(_localUrl(41)),
+          ]),
+        );
+        await flushMicrotasks();
+        expect(
+          manager.snapshot!.pages.map((p) => (p.chapterIndex, p.paragraph)),
+          [(4, 0), (4, 1), (5, 0)],
+        );
+        expect(manager.chapters[4].pageCount, 2);
+        expect(started, [5, 6, 4, 7, 3, 8]);
+        expect(snapshots, isNotEmpty);
+        expect(snapshots.every((length) => length >= 0), isTrue);
+
+        for (var i = 0; i < 12; i++) {
+          if (i == 5 || i == 4) continue;
+          gates[i].complete(_imageParagraph(_localUrl(i)));
+        }
+        await flushMicrotasks();
+        expect(manager.isComplete, isTrue);
+        expect(manager.failedChapters, 0);
+        expect(manager.snapshot!.length, 13);
+        expect(manager.snapshot!.pages.map((p) => p.chapterIndex).toSet(), {
+          for (var i = 0; i < 12; i++) i,
+        });
+        expect(settled, [0]);
+      },
+    );
+
+    test(
+      'reuses scanned chapters and keeps concurrency 1 order for linked reads',
+      () async {
+        final novel = bookOf(5);
+        final started = <int>[];
+        final gates = {
+          for (final index in [4, 2, 1]) index: Completer<String>(),
+        };
+        final scanned = {
+          0: [
+            ComicReaderPage(
+              url: _localUrl(0),
+              chapterIndex: 0,
+              chapterId: 100,
+              paragraph: 0,
+            ),
+          ],
+          3: [
+            ComicReaderPage(
+              url: _localUrl(3),
+              chapterIndex: 3,
+              chapterId: 103,
+              paragraph: 0,
+            ),
+          ],
+        };
+        final manager = ComicIncrementalSequence(
+          novel: novel,
+          loadBody: (index, _) {
+            started.add(index);
+            return gates[index]!.future;
+          },
+          targetChapterId: 103,
+          concurrency: 1,
+          scanned: scanned,
+        );
+        manager.start();
+        expect(manager.snapshot!.pages.map((p) => p.chapterIndex), [0, 3]);
+        expect(started, [4], reason: 'scanned target and chapter 0 not reread');
+        gates[4]!.complete(_imageParagraph(_localUrl(4)));
+        await flushMicrotasks();
+        expect(started, [4, 2]);
+        gates[2]!.complete(_imageParagraph(_localUrl(2)));
+        await flushMicrotasks();
+        expect(started, [4, 2, 1]);
+        gates[1]!.complete(_imageParagraph(_localUrl(1)));
+        await flushMicrotasks();
+        expect(manager.isComplete, isTrue);
+        expect(manager.snapshot!.length, 5);
+        expect(manager.snapshot!.pages.map((p) => p.chapterIndex), [
+          0,
+          1,
+          2,
+          3,
+          4,
+        ]);
+      },
+    );
+
+    test(
+      'scanned pages wait for the target chapter before first publish',
+      () async {
+        final novel = bookOf(4);
+        final gates = {
+          for (final index in [2, 3, 1]) index: Completer<String>(),
+        };
+        final scanned = {
+          0: [
+            ComicReaderPage(
+              url: _localUrl(0),
+              chapterIndex: 0,
+              chapterId: 100,
+              paragraph: 0,
+            ),
+          ],
+        };
+        final manager = ComicIncrementalSequence(
+          novel: novel,
+          loadBody: (index, _) => gates[index]!.future,
+          targetChapterId: 102,
+          concurrency: 3,
+          scanned: scanned,
+        );
+        manager.start();
+        expect(manager.snapshot, isNull);
+        gates[2]!.complete(
+          _richBody([
+            _imageParagraph(_localUrl(20)),
+            _imageParagraph(_localUrl(21)),
+          ]),
+        );
+        await flushMicrotasks();
+        expect(
+          manager.snapshot!.pages.map((p) => (p.chapterIndex, p.paragraph)),
+          [(0, 0), (2, 0), (2, 1)],
+        );
+        expect(manager.chapters[1].status, ComicChapterStatus.loading);
+        expect(manager.chapters[3].status, ComicChapterStatus.loading);
+      },
+    );
+
+    test(
+      'failed target falls back to previous chapter before later pages; empty chapters add no pages',
+      () async {
+        final novel = bookOf(3);
+        final gates = {
+          for (final i in [1, 2, 0]) i: Completer<String>(),
+        };
+        final manager = ComicIncrementalSequence(
+          novel: novel,
+          loadBody: (index, _) => gates[index]!.future,
+          targetChapterId: 101,
+          concurrency: 3,
+        );
+        manager.start();
+        expect(manager.chapters[1].status, ComicChapterStatus.loading);
+        gates[1]!.completeError(const FormatException('damaged'));
+        await flushMicrotasks();
+        expect(
+          manager.snapshot,
+          isNull,
+          reason: 'previous anchor not known yet',
+        );
+        expect(manager.chapters[1].status, ComicChapterStatus.failed);
+        // Later chapter completes first: still wait for the previous chapter.
+        gates[2]!.complete(_imageParagraph(_localUrl(2)));
+        await flushMicrotasks();
+        expect(manager.snapshot, isNull);
+        // Previous chapter is empty: fallback uses the later real page.
+        gates[0]!.complete('仅文字，无图片');
+        await flushMicrotasks();
+        expect(manager.snapshot!.pages.map((p) => p.chapterIndex), [2]);
+        expect(manager.chapters[0].pageCount, 0);
+        expect(manager.chapters[0].status, ComicChapterStatus.loaded);
+        expect(manager.isComplete, isTrue);
+        expect(manager.failedChapters, 1);
+      },
+    );
+
+    test('empty book settles without fabricating pages', () async {
+      var settled = 0;
+      final manager = ComicIncrementalSequence(
+        novel: _book(const []),
+        loadBody: (_, _) async => throw StateError('never read'),
+        targetChapterId: 0,
+        onSettled: (_) => settled++,
+      );
+      manager.start();
+      await flushMicrotasks();
+      expect(manager.isComplete, isTrue);
+      expect(manager.snapshot!.isEmpty, isTrue);
+      expect(manager.failedChapters, 0);
+      expect(settled, 1);
+    });
+
+    test('failed chapters retry without re-reading loaded chapters', () async {
+      final novel = bookOf(3);
+      var healthy = false;
+      final reads = <int>[];
+      var settled = 0;
+      final manager = ComicIncrementalSequence(
+        novel: novel,
+        loadBody: (index, _) async {
+          reads.add(index);
+          if (!healthy) throw StateError('unreadable');
+          return _imageParagraph(_localUrl(index));
+        },
+        targetChapterId: 101,
+        concurrency: 1,
+        onSettled: (_) => settled++,
+      );
+      manager.start();
+      await flushMicrotasks();
+      expect(manager.isComplete, isTrue);
+      expect(manager.failedChapters, 3);
+      expect(manager.snapshot!.isEmpty, isTrue);
+      expect(reads, [1, 2, 0]);
+      expect(settled, 1);
+      healthy = true;
+      reads.clear();
+      expect(manager.retryFailed(), isTrue);
+      await flushMicrotasks();
+      expect(manager.isComplete, isTrue);
+      expect(manager.failedChapters, 0);
+      expect(manager.snapshot!.length, 3);
+      expect(reads, [1, 2, 0], reason: 'retried target first, then outward');
+      expect(settled, 2);
+      expect(manager.retryFailed(), isFalse);
+    });
+
+    test(
+      'latest distant seek reads both neighbors before stale previews',
+      () async {
+        final gate = Completer<String>();
+        final started = <int>[];
+        final settled = Completer<void>();
+        final manager = ComicIncrementalSequence(
+          novel: bookOf(176),
+          targetChapterId: 100,
+          concurrency: 1,
+          loadBody: (index, _) async {
+            started.add(index);
+            if (index == 0) return gate.future;
+            return _imageParagraph(_localUrl(index));
+          },
+          onSettled: (_) => settled.complete(),
+        );
+        manager.start();
+        manager.prioritizeChapter(60);
+        manager.prioritizeChapter(151);
+        gate.complete(_imageParagraph(_localUrl(0)));
+        await settled.future;
+        expect(started.length, 176);
+        expect(started.toSet().length, 176);
+        expect(
+          started.take(4),
+          [0, 151, 152, 150],
+          reason:
+              'neighbor read positions: ${started.indexOf(152) + 1}, ${started.indexOf(150) + 1}',
+        );
+        expect(manager.snapshot![151]!.chapterIndex, 151);
+      },
+    );
+
+    test(
+      'prioritizeChapter jumps the queue and retries a failed chapter',
+      () async {
+        final novel = bookOf(10);
+        final gates = List.generate(10, (_) => Completer<String>());
+        final retryGate = Completer<String>();
+        final started = <int>[];
+        final manager = ComicIncrementalSequence(
+          novel: novel,
+          loadBody: (index, _) {
+            started.add(index);
+            if (index == 5 && started.where((i) => i == 5).length > 1) {
+              return retryGate.future;
+            }
+            return gates[index].future;
+          },
+          targetChapterId: 100,
+          concurrency: 1,
+        );
+        manager.start();
+        expect(started, [0]);
+        expect(manager.prioritizeChapter(7), isTrue);
+        expect(started, [0]);
+        gates[0].complete(_imageParagraph(_localUrl(0)));
+        await flushMicrotasks();
+        expect(started, [0, 7], reason: 'boosted far chapter precedes c+1');
+        manager.prioritizeChapter(5);
+        gates[7].complete(_imageParagraph(_localUrl(7)));
+        await flushMicrotasks();
+        expect(started, [0, 7, 5]);
+        gates[5].completeError(const FormatException('bad'));
+        await flushMicrotasks();
+        expect(manager.chapters[5].status, ComicChapterStatus.failed);
+        expect(started, [0, 7, 5, 6]);
+        expect(manager.prioritizeChapter(5), isTrue);
+        expect(manager.chapters[5].status, ComicChapterStatus.pending);
+        gates[6].complete(_imageParagraph(_localUrl(6)));
+        await flushMicrotasks();
+        expect(
+          started.last,
+          5,
+          reason: 'failed boosted chapter is retried next',
+        );
+        expect(manager.chapters[5].status, ComicChapterStatus.loading);
+        retryGate.complete(_imageParagraph(_localUrl(5)));
+        await flushMicrotasks();
+        expect(manager.chapters[5].status, ComicChapterStatus.loaded);
+        expect(manager.prioritizeChapter(0), isFalse);
+      },
+    );
+
+    test('cancel ignores in-flight results and stops dispatching', () async {
+      final novel = bookOf(20);
+      final gate = Completer<String>();
+      var started = 0;
+      var changed = 0;
+      var settled = 0;
+      final manager = ComicIncrementalSequence(
+        novel: novel,
+        loadBody: (index, _) {
+          started++;
+          return gate.future;
+        },
+        targetChapterId: 105,
+        concurrency: 4,
+        onChanged: (_) => changed++,
+        onSettled: (_) => settled++,
+      );
+      manager.start();
+      expect(started, 1);
+      manager.cancel();
+      gate.complete(_imageParagraph(_localUrl(5)));
+      await flushMicrotasks();
+      expect(started, 1);
+      expect(changed, 0);
+      expect(settled, 0);
+      expect(manager.snapshot, isNull);
+      expect(manager.chapters[5].status, ComicChapterStatus.loading);
+    });
+  });
+
   group('ComicReaderPreferences', () {
     test('defaults, serialization and tolerant decoding', () {
       const defaults = ComicReaderPreferences();
@@ -258,6 +790,59 @@ void main() {
   });
 
   group('ComicReaderView', () {
+    testWidgets(
+      'a warmed page paints its pixels on the first build without rereading',
+      (tester) async {
+        var reads = 0;
+        final cache = ReaderIllustrationCache(
+          offlineReader: (_) async {
+            reads++;
+            return _png;
+          },
+        );
+        const url = 'cached-image:comic-page';
+        await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+        await tester.runAsync(
+          () => cache.prefetch(
+            [url],
+            context: tester.element(find.byType(Scaffold)),
+            available: const Size(390, 844),
+            current: () => true,
+            comicWidth: (_) => null,
+          ),
+        );
+        await tester.pump();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ComicReaderView(
+              title: '漫画',
+              cache: cache,
+              pages: ComicPageSequence(const [
+                ComicReaderPage(
+                  url: url,
+                  chapterIndex: 0,
+                  chapterId: 91,
+                  paragraph: 0,
+                ),
+              ]),
+              initialIndex: 0,
+              preferences: const ComicReaderPreferences(),
+              onPreferencesChanged: (_) {},
+              onPageChanged: (_) {},
+            ),
+          ),
+        );
+        expect(find.byKey(const ValueKey('comic-page-loading')), findsNothing);
+        final pixels = find.descendant(
+          of: find.byKey(const ValueKey('comic-image-$url')),
+          matching: find.byType(RawImage),
+        );
+        expect(tester.widget<RawImage>(pixels).image, isNotNull);
+        expect(reads, 1);
+        await tester.pumpWidget(const SizedBox.shrink());
+        cache.clearMemory();
+      },
+    );
     late ComicPageSequence sequence;
     late List<int> reported;
 
@@ -473,6 +1058,113 @@ void main() {
       expect(reported.last, 3);
     });
 
+    for (final direction in [ComicReadingMode.rtl, ComicReadingMode.ltr]) {
+      for (final fit in ComicImageFit.values) {
+        testWidgets(
+          '$direction to vertical keeps visible pixels on frame one ($fit)',
+          (tester) async {
+            tester.view.physicalSize = const Size(390, 844);
+            tester.view.devicePixelRatio = 1;
+            addTearDown(tester.view.resetPhysicalSize);
+            addTearDown(tester.view.resetDevicePixelRatio);
+            final cache = ReaderIllustrationCache();
+            var reads = 0;
+            Future<Uint8List?> load(String url) async {
+              if (url == _localUrl(5)) reads++;
+              return _png;
+            }
+
+            Widget reader(ComicReadingMode mode) => MaterialApp(
+              home: ComicReaderView(
+                title: '漫画',
+                pages: sequence,
+                initialIndex: 4,
+                preferences: ComicReaderPreferences(mode: mode, imageFit: fit),
+                loader: load,
+                cache: cache,
+                prefetchRadius: 0,
+                onPreferencesChanged: (_) {},
+                onPageChanged: reported.add,
+              ),
+            );
+            await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+            await tester.runAsync(
+              () => precacheImage(
+                MemoryImage(_png),
+                tester.element(find.byType(Scaffold)),
+              ),
+            );
+            await tester.pumpWidget(reader(direction));
+            await tester.pump();
+            final image = find.byKey(ValueKey('comic-image-${_localUrl(5)}'));
+            void checkFrame() {
+              expect(image, findsOneWidget);
+              expect(
+                tester.getRect(image).contains(const Offset(195, 422)),
+                isTrue,
+              );
+              final raw = find.descendant(
+                of: image,
+                matching: find.byType(RawImage),
+              );
+              expect(tester.widget<RawImage>(raw).image, isNotNull);
+              expect(reported, isEmpty);
+            }
+
+            checkFrame();
+            await tester.pumpWidget(reader(ComicReadingMode.verticalScroll));
+            checkFrame();
+            await tester.pump(const Duration(milliseconds: 16));
+            checkFrame();
+            expect(reads, 1);
+          },
+        );
+      }
+    }
+
+    testWidgets(
+      'vertical re-entry starts at the latest page after scrolling back',
+      (tester) async {
+        final keys = StreamController<int>.broadcast(sync: true);
+        addTearDown(keys.close);
+        Widget reader(ComicReadingMode mode) => MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(disableAnimations: true),
+            child: ComicReaderView(
+              title: '漫画',
+              pages: sequence,
+              initialIndex: 4,
+              preferences: ComicReaderPreferences(mode: mode),
+              loader: _okLoader,
+              pageKeys: keys.stream,
+              onPreferencesChanged: (_) {},
+              onPageChanged: reported.add,
+            ),
+          ),
+        );
+        await tester.pumpWidget(reader(ComicReadingMode.verticalScroll));
+        await tester.pumpAndSettle();
+        keys.add(-1);
+        await tester.pumpAndSettle();
+        expect(reported.last, 3);
+        await tester.pumpWidget(reader(ComicReadingMode.ltr));
+        await tester.pumpAndSettle();
+        keys.add(-1);
+        await tester.pumpAndSettle();
+        expect(reported.last, 2);
+        reported.clear();
+        await tester.pumpWidget(reader(ComicReadingMode.verticalScroll));
+        final target = find.byKey(const ValueKey('comic-zoom-2'));
+        expect(tester.getCenter(target), const Offset(400, 300));
+        await tester.pumpAndSettle();
+        expect(tester.getCenter(target), const Offset(400, 300));
+        expect(reported, isEmpty);
+        keys.add(1);
+        await tester.pumpAndSettle();
+        expect(reported.last, 3);
+      },
+    );
+
     testWidgets('vertical scroll mode lists pages and follows scroll', (
       tester,
     ) async {
@@ -483,8 +1175,8 @@ void main() {
         ),
       );
       expect(find.byKey(const ValueKey('comic-pager')), findsNothing);
-      expect(find.byType(ListView), findsOneWidget);
-      await tester.drag(find.byType(ListView), const Offset(0, -900));
+      expect(find.byType(CustomScrollView), findsOneWidget);
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -900));
       await tester.pumpAndSettle();
       expect(reported, isNotEmpty);
       expect(reported.last, greaterThan(0));
@@ -673,16 +1365,20 @@ void main() {
     NovelChapter chapter(int index) =>
         NovelChapter('第${index + 1}页', '', id: 500 + index);
 
-    Novel routingBook(List<NovelChapter> chapters, {int id = comicBookId}) =>
-        Novel(
-          id: id,
-          title: '路由测试书',
-          author: '作者',
-          genre: '',
-          summary: '',
-          colors: const [],
-          chapters: chapters,
-        );
+    Novel routingBook(
+      List<NovelChapter> chapters, {
+      int id = comicBookId,
+      bool prePaginated = false,
+    }) => Novel(
+      id: id,
+      title: '路由测试书',
+      author: '作者',
+      genre: '',
+      summary: '',
+      colors: const [],
+      chapters: chapters,
+      prePaginated: prePaginated,
+    );
 
     Map<int, String> imageBodies(int count) => {
       for (var i = 0; i < count; i++)
@@ -701,19 +1397,23 @@ void main() {
       bool showChrome = false,
       ReaderBookmark? initialBookmark,
       ComicReaderPreferences? comicPrefs,
+      Map<int, Completer<void>>? chapterGates,
+      bool omnibus = false,
     }) async {
       SharedPreferences.setMockInitialValues({});
       final raw = await SharedPreferences.getInstance();
       state = LibraryState(raw);
       addTearDown(state.dispose);
       store = _FakeLocalStore(book, bodies: bodies ?? const {});
+      store.chapterGates = chapterGates ?? const {};
+      store.omnibus = omnibus;
       addTearDown(store.dispose);
       final cacheRoot = Directory('.tmp/verification')
         ..createSync(recursive: true);
       final cacheDir = cacheRoot.createTempSync('comic-router-');
       final repo =
           repository ??
-          OfflineNovelRepository(
+          _QuietOfflineRepository(
             cache: OfflineCacheStore(cacheDir),
             local: store,
           );
@@ -760,7 +1460,20 @@ void main() {
       for (var i = 0; i < 8; i++) {
         await tester.pump(const Duration(milliseconds: 20));
       }
-      await tester.pumpAndSettle();
+      if (chapterGates == null) await tester.pumpAndSettle();
+    }
+
+    Future<void> pumpComic(WidgetTester tester, [int rounds = 6]) async {
+      for (var i = 0; i < rounds; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+    }
+
+    Future<void> settleComicStore(WidgetTester tester) async {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump();
     }
 
     bool textReaderShown() => find
@@ -1032,6 +1745,230 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets(
+      'lazy loading shows the target chapter first, keeps reading interactive and remaps silently',
+      (tester) async {
+        final gates = {for (var i = 0; i < 20; i++) 500 + i: Completer<void>()};
+        await boot(
+          tester,
+          book: routingBook(List.generate(20, chapter)),
+          override: ComicModeOverride.comic,
+          bodies: {
+            ...imageBodies(20),
+            515: _richBody([
+              _imageParagraph(_localUrl(16)),
+              'caption',
+              _imageParagraph(_localUrl(21)),
+            ]),
+          },
+          seedPosition: (chapter: 15, paragraph: 0),
+          chapterGates: gates,
+        );
+        // Only the target chapter is read first; the opening spinner waits
+        // for it without reading the whole book.
+        expect(store.readOrder, [515]);
+        expect(find.byType(ComicReaderView), findsNothing);
+        expect(
+          find.byKey(const ValueKey('comic-pages-loading')),
+          findsOneWidget,
+        );
+        gates[515]!.complete();
+        await pumpComic(tester);
+        final view = tester.widget<ComicReaderView>(
+          find.byType(ComicReaderView),
+        );
+        final comicState = tester.state<ComicReaderState>(
+          find.byType(ComicReaderView),
+        );
+        expect(view.pages.length, 2, reason: 'only real known pages count');
+        expect(view.pages.pages.map((p) => p.chapterId).toSet(), {515});
+        expect(view.initialIndex, 0);
+        expect(comicState.currentIndex, 0);
+        expect(
+          find.byKey(const ValueKey('comic-loading-hint')),
+          findsOneWidget,
+        );
+        expect(store.readOrder, [
+          515,
+          516,
+          514,
+          517,
+          513,
+        ], reason: 'background order is target, c+1, c-1, c+2, c-2');
+        expect(store.maxActiveReads, 4);
+
+        // Turn a page and save progress while other chapters are blocked.
+        await tester.tapAt(const Offset(65, 422));
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(comicState.currentIndex, 1);
+        await settleComicStore(tester);
+        final saved = state.positionFor(comicBookId)!;
+        expect(saved.chapterId, 515);
+        expect(saved.paragraphIndex, 2);
+        expect(saved.chapterPage, 2);
+        expect(saved.chapterPages, 2);
+
+        // An earlier chapter finishes: pages are inserted before the current
+        // one, the global index shifts silently and the current page stays.
+        gates[514]!.complete();
+        await pumpComic(tester);
+        final updated = tester.widget<ComicReaderView>(
+          find.byType(ComicReaderView),
+        );
+        expect(updated.pages.length, 3);
+        expect(updated.pages.pages.map((p) => (p.chapterId, p.paragraph)), [
+          (514, 0),
+          (515, 0),
+          (515, 2),
+        ]);
+        expect(comicState.currentIndex, 2);
+        expect(updated.pages[2]!.chapterId, 515);
+        expect(updated.pages[2]!.paragraph, 2);
+        expect(state.positionFor(comicBookId)!.chapterId, 515);
+        expect(state.positionFor(comicBookId)!.paragraphIndex, 2);
+
+        // Finishing the remaining chapters updates the real page count.
+        for (final gate in gates.values) {
+          if (!gate.isCompleted) gate.complete();
+        }
+        await pumpComic(tester, 40);
+        await tester.pumpAndSettle();
+        final full = tester.widget<ComicReaderView>(
+          find.byType(ComicReaderView),
+        );
+        expect(full.pages.length, 21);
+        expect(comicState.currentIndex, 16);
+        expect(full.pages[16]!.chapterId, 515);
+        expect(full.pages[16]!.paragraph, 2);
+        expect(find.byKey(const ValueKey('comic-loading-hint')), findsNothing);
+        expect(state.positionFor(comicBookId)!.chapterId, 515);
+        expect(state.positionFor(comicBookId)!.paragraphIndex, 2);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'linked and omnibus books keep comic chapter reads at concurrency 1',
+      (tester) async {
+        await boot(
+          tester,
+          book: routingBook(List.generate(8, chapter)),
+          override: ComicModeOverride.comic,
+          bodies: imageBodies(8),
+          seedPosition: (chapter: 3, paragraph: 0),
+          omnibus: true,
+        );
+        expect(store.maxActiveReads, 1);
+        expect(store.readOrder, [503, 504, 502, 505, 501, 506, 500, 507]);
+        final view = tester.widget<ComicReaderView>(
+          find.byType(ComicReaderView),
+        );
+        expect(view.pages.length, 8);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'pre-paginated auto route opens the comic directly without waiting for detection',
+      (tester) async {
+        var detected = false;
+        await boot(
+          tester,
+          book: routingBook([chapter(0), chapter(1)], prePaginated: true),
+          bodies: imageBodies(2),
+          comicDetector: (id) async {
+            detected = true;
+            return false;
+          },
+        );
+        expect(
+          detected,
+          isFalse,
+          reason: 'strong layout signal opens directly',
+        );
+        expect(find.byType(ComicReaderView), findsOneWidget);
+        expect(textReaderShown(), isFalse);
+      },
+    );
+
+    testWidgets(
+      'manual novel override wins over a pre-paginated layout signal',
+      (tester) async {
+        var detected = false;
+        await boot(
+          tester,
+          book: routingBook([chapter(0), chapter(1)], prePaginated: true),
+          override: ComicModeOverride.novel,
+          bodies: imageBodies(2),
+          comicDetector: (id) async {
+            detected = true;
+            return true;
+          },
+        );
+        expect(detected, isFalse);
+        expect(find.byType(ComicReaderView), findsNothing);
+        expect(textReaderShown(), isTrue);
+      },
+    );
+
+    testWidgets('switching to novel cancels pending background chapter reads', (
+      tester,
+    ) async {
+      final gates = {for (var i = 0; i < 8; i++) 500 + i: Completer<void>()};
+      await boot(
+        tester,
+        book: routingBook(List.generate(8, chapter)),
+        override: ComicModeOverride.comic,
+        bodies: imageBodies(8),
+        seedPosition: (chapter: 1, paragraph: 0),
+        chapterGates: gates,
+        showChrome: true,
+      );
+      expect(store.readOrder, [501]);
+      gates[501]!.complete();
+      await pumpComic(tester);
+      expect(find.byType(ComicReaderView), findsOneWidget);
+      expect(store.readOrder, [501, 502, 500, 503, 504]);
+      expect(store.readOrder.length, 5);
+      await tester.tapAt(const Offset(195, 422));
+      await tester.pump(const Duration(milliseconds: 300));
+      await pumpComic(tester);
+      await tester.tap(find.byKey(const ValueKey('comic-switch-novel')));
+      await pumpComic(tester);
+      await tester.pumpAndSettle();
+      expect(find.byType(ComicReaderView), findsNothing);
+      expect(textReaderShown(), isTrue);
+      // Completing in-flight reads after cancellation neither dispatches
+      // more chapters nor throws.
+      for (final gate in gates.values) {
+        if (!gate.isCompleted) gate.complete();
+      }
+      await pumpComic(tester);
+      expect(store.readOrder.length, 5);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('disposing the reader ignores late chapter results', (
+      tester,
+    ) async {
+      final gates = {for (var i = 0; i < 6; i++) 500 + i: Completer<void>()};
+      await boot(
+        tester,
+        book: routingBook(List.generate(6, chapter)),
+        override: ComicModeOverride.comic,
+        bodies: imageBodies(6),
+        seedPosition: (chapter: 2, paragraph: 0),
+        chapterGates: gates,
+      );
+      expect(store.readOrder, [502]);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+      gates[502]!.complete();
+      await pumpComic(tester);
+      expect(store.readOrder, [502]);
+      expect(tester.takeException(), isNull);
+    });
+
     const damaged = 'image\n\n<!--reader-rich-v1:!!!-->';
 
     testWidgets('all damaged chapters can be retried at the saved chapter', (
@@ -1181,12 +2118,28 @@ void main() {
   });
 }
 
+class _QuietOfflineRepository extends OfflineNovelRepository {
+  _QuietOfflineRepository({required super.cache, super.local});
+
+  @override
+  Future<String> chapterContent(int novelId, NovelChapter chapter) async =>
+      chapter.content;
+}
+
 class _FakeLocalStore extends LocalBookStore {
   _FakeLocalStore(this._book, {required this.bodies})
     : super(Directory('.tmp/verification/comic-router-unused'));
 
   final Novel _book;
   final Map<int, String> bodies;
+  Map<int, Completer<void>> chapterGates = const {};
+  bool omnibus = false;
+  final List<int> readOrder = [];
+  int activeReads = 0;
+  int maxActiveReads = 0;
+
+  @override
+  bool isOmnibus(int id) => omnibus || super.isOmnibus(id);
 
   @override
   List<Novel> get books => [_book];
@@ -1201,8 +2154,18 @@ class _FakeLocalStore extends LocalBookStore {
   bool contains(int id) => id == _book.id;
 
   @override
-  Future<String> chapterContent(int id, NovelChapter chapter) async =>
-      bodies[chapter.id] ?? chapter.content;
+  Future<String> chapterContent(int id, NovelChapter chapter) async {
+    readOrder.add(chapter.id);
+    activeReads++;
+    if (activeReads > maxActiveReads) maxActiveReads = activeReads;
+    try {
+      final gate = chapterGates[chapter.id];
+      if (gate != null) await gate.future;
+      return bodies[chapter.id] ?? chapter.content;
+    } finally {
+      activeReads--;
+    }
+  }
 }
 
 class _InlineRepository extends NovelRepository {

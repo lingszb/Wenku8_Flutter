@@ -399,12 +399,14 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     }
   }
 
-  Widget _comicBadge(Novel book, {bool listen = true}) => ComicLibraryBadge(
-    bookId: book.id,
-    organization: _organization!,
-    cache: _comicProfiles,
-    listen: listen,
-  );
+  Widget _comicBadge(Novel book, {bool listen = true, bool shelf = false}) =>
+      ComicLibraryBadge(
+        bookId: book.id,
+        organization: _organization!,
+        cache: _comicProfiles,
+        listen: listen,
+        shelf: shelf,
+      );
 
   @override
   void initState() {
@@ -1287,7 +1289,8 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                                 library: widget.state,
                                 showProgressBar: organization.showProgressBar,
                                 seriesLabel: _seriesLabel,
-                                badgeBuilder: (book) => _comicBadge(book),
+                                badgeBuilder: (book) =>
+                                    _comicBadge(book, shelf: true),
                                 entry: widget.showcase
                                     ? ReadingEntry.shelf
                                     : ReadingEntry.local,

@@ -331,11 +331,16 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                               // repeating collection mounts one window.
                               final anchor = window * _windowStride;
                               final low = anchor - _pose.edgeSlots;
-                              final high = anchor + _windowStride + _pose.edgeSlots;
+                              final high =
+                                  anchor + _windowStride + _pose.edgeSlots;
                               final loop = _pose.repeatFill && _pose.count > 1;
                               final first = loop ? low : math.max(0, low);
-                              final end = loop ? high : math.min(_pose.count, high);
-                              volumes.removeWhere((i, _) => i < first || i >= end);
+                              final end = loop
+                                  ? high
+                                  : math.min(_pose.count, high);
+                              volumes.removeWhere(
+                                (i, _) => i < first || i >= end,
+                              );
                               return _ShelfRow(
                                 offset: offset,
                                 pose: _pose,
@@ -346,14 +351,17 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                                 dark: dark,
                                 children: [
                                   for (var i = first; i < end; i++)
-                                    volumes.putIfAbsent(i, () => _volume(
-                                      context,
-                                      widget.books[_pose.bookIndex(i)],
+                                    volumes.putIfAbsent(
                                       i,
-                                      spine,
-                                      cover,
-                                      height,
-                                    )),
+                                      () => _volume(
+                                        context,
+                                        widget.books[_pose.bookIndex(i)],
+                                        i,
+                                        spine,
+                                        cover,
+                                        height,
+                                      ),
+                                    ),
                                 ],
                               );
                             },
@@ -758,7 +766,8 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   ) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final number = _pose.bookIndex(index) + 1;
-    final binding = book.colors.firstOrNull ??
+    final binding =
+        book.colors.firstOrNull ??
         const [
           Color(0xFF55736C),
           Color(0xFF905A44),
@@ -822,11 +831,17 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                         child: Center(child: ArchiveSpineTitle(book.title)),
                       ),
                       const SizedBox(height: 6),
-                      ArchiveIcon(
-                        CupertinoIcons.circle,
-                        size: 6,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                      if (widget.badgeBuilder?.call(book) case final badge?)
+                        SizedBox(
+                          height: 16,
+                          child: FittedBox(fit: BoxFit.scaleDown, child: badge),
+                        )
+                      else
+                        ArchiveIcon(
+                          CupertinoIcons.circle,
+                          size: 6,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
                     ],
                   ),
                 ),
@@ -1630,11 +1645,15 @@ class ArchiveShelfSceneRender extends RenderBox
       // leaving the airborne component to separate the book from its shadow.
       final volume = _boxes[i] as ArchiveBoxDepthRender;
       final pull = -volume._origin.dx;
-      final origin = offset + _offset(i) + Offset(
-        -pull,
-        _WavePose.baseY(_cover, _height) + _height -
-            pull * _WavePose.depthY / _WavePose.depthX,
-      );
+      final origin =
+          offset +
+          _offset(i) +
+          Offset(
+            -pull,
+            _WavePose.baseY(_cover, _height) +
+                _height -
+                pull * _WavePose.depthY / _WavePose.depthX,
+          );
       canvas.save();
       canvas.translate(origin.dx, origin.dy);
       canvas.drawPath(_floorPath!, _floorPaint!);
@@ -2018,6 +2037,7 @@ class ArchiveBoxDepthRender extends RenderBox
           ..moveTo(start.dx, start.dy)
           ..lineTo(end.dx, end.dy);
       }
+
       for (final fraction in const [.20, .36, .52, .68, .80]) {
         line(_pageEdges, fraction, .035);
       }

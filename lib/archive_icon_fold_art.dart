@@ -374,6 +374,19 @@ _Art _foldDrawing(
       a.card(3.2, 6.3, 14.7, 14.3, fold: 2.8 + .65 * p, shade: .08);
       a.circle(7.3, 10.3 - .6 * q, 1.05, fill: true);
       a.poly([3.8, 17.8, 8.3, 13.7 - p, 11, 16, 13.8, 12.8 - r, 17.3, 17.8]);
+    case ArchiveSymbol.comic:
+      // Inset panels share a slanted gutter. A small sun rises on activation.
+      a.card(3, 3, 18, 18, fold: 3 + .8 * p, shade: .07);
+      a.line(3.3, 12.8 + p, 20.6, 10.6 - p);
+      a.line(11.4 + q, 12, 9.6 - r, 20.8);
+      a.circle(7.6, 7.8 - 1.25 * q, 1.45, fill: true);
+      a.poly([12.5, 18.1, 15.6, 14.7 - r, 18.5, 17.9]);
+    case ArchiveSymbol.novel:
+      // Typeset lines appear in reading order beneath the turning corner.
+      a.card(4, 2.5, 16, 19, fold: 4 + 1.1 * p, shade: .07);
+      a.line(7.6, 8, 11.8 + 1.4 * p, 8);
+      a.line(7.6, 12, 16.4 + q, 12);
+      a.line(7.6, 16, 13.9 + 2 * r, 16);
     case ArchiveSymbol.image:
       a.card(3.3, 4, 17.4, 16.2, fold: 3.1 + p, shade: .08);
       a.circle(8, 8.9 - 1.7 * q, 1.35, fill: true);

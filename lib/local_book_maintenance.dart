@@ -396,82 +396,366 @@ Future<int> _compactStoredEpub(
 }
 
 extension LocalBookMaintenance on LocalBookStore {
-  /// Lazily derives comic indicators from stored chapter bodies. The scan is
-  /// read-only: originals, chapter IDs, reading progress and bookmarks are
-  /// never rewritten. A missing, damaged or unauthorized chapter is skipped so
-  /// one bad file cannot fail the book or clear the library. Results are cached
-  /// per store instance; layout signals are always read from current metadata.
-  Future<ComicProfile?> comicProfile(int id) async {
+  /// Lazily derives comic indicators from stored chapter bodies. Imported
+  /// books already carry raw counts from parsing, so a valid cache only needs
+  /// cheap source/chapter checks instead of reading every chapter again. The
+  /// scan is read-only: originals, chapter IDs, reading progress and bookmarks
+  /// are never rewritten. A missing, damaged or unauthorized chapter is skipped
+  /// so one bad file cannot fail the book or clear the library, and such a
+  /// partial scan is never stored in memory or in `book.json`. Layout signals
+  /// are always read from current metadata.
+  Future<ComicProfile?> comicProfile(
+    int id, {
+    bool Function()? cancelled,
+    void Function(int index, int chapterId, List<String> paragraphs)? onChapter,
+  }) async {
     if (_books[id] case final novel?) {
-      return _originalComicProfile(id, novel);
+      return _originalComicProfile(
+        id,
+        novel,
+        cancelled: cancelled,
+        onChapter: onChapter,
+      );
     }
     final series = _series[id];
     if (series == null || !_seriesBooks.containsKey(id)) return null;
-    final profiles = <ComicProfile>[];
-    for (final volume in series.volumes) {
-      final novel = _books[volume.bookId];
-      if (novel == null) continue;
-      profiles.add(await _originalComicProfile(volume.bookId, novel));
+    if (!await _comicSerialGate.acquire(cancelled)) return null;
+    try {
+      final profiles = <ComicProfile>[];
+      for (final volume in series.volumes) {
+        final novel = _books[volume.bookId];
+        if (novel == null) continue;
+        if (cancelled?.call() == true) return null;
+        // Volume ids are not the synthetic chapter ids of the combined book.
+        profiles.add(
+          await _originalComicProfile(
+            volume.bookId,
+            novel,
+            cancelled: cancelled,
+            skipSerialGate: true,
+          ),
+        );
+      }
+      return _mergeComicProfiles(profiles);
+    } finally {
+      _comicSerialGate.release();
     }
-    return _mergeComicProfiles(profiles);
   }
 
-  /// Classifies the stored book without persisting the result or touching
-  /// `book.genre`, tags or any other user metadata.
+  /// Classifies the stored book without persisting the classification or
+  /// touching `book.genre`, tags or any other user metadata.
   Future<ComicDetectionResult?> comicDetection(
     int id, {
     ComicDetectionThresholds thresholds = const ComicDetectionThresholds(),
+    bool Function()? cancelled,
+    void Function(int index, int chapterId, List<String> paragraphs)? onChapter,
   }) async {
-    final profile = await comicProfile(id);
+    final profile = await comicProfile(
+      id,
+      cancelled: cancelled,
+      onChapter: onChapter,
+    );
+    if (cancelled?.call() == true) return null;
     return profile == null
         ? null
         : detectComic(profile, thresholds: thresholds);
   }
 
-  Future<ComicProfile> _originalComicProfile(int id, Novel novel) async {
-    var counts = _comicProfiles[id];
-    if (counts == null) {
-      final scan = await _scanComicProfile(id, novel);
-      counts = scan.profile;
-      // Only a complete scan of the same book instance is cached. A book
-      // replaced or removed mid-scan never receives a stale write, and a
-      // partial scan (for example a temporarily revoked grant) is retried on
-      // the next query instead of being stored as an empty result.
-      if (scan.complete && identical(_books[id], novel)) {
-        _comicProfiles[id] = counts;
+  Future<ComicProfile> _originalComicProfile(
+    int id,
+    Novel novel, {
+    bool Function()? cancelled,
+    void Function(int index, int chapterId, List<String> paragraphs)? onChapter,
+    bool skipSerialGate = false,
+  }) async {
+    // onChapter observes cache misses only. A reader opening a cached book
+    // must be free to start its own target-first queue without a body scan.
+    if (_comicProfiles[id] case final cached?) {
+      return _comicWithSignals(novel, cached);
+    }
+    final initialSource = _sources[id];
+    final serial =
+        initialSource == null ||
+        initialSource['linkedText'] is Map ||
+        initialSource['linkedOriginal'] is Map;
+    final gate = serial ? _comicSerialGate : _comicLocalGate;
+    // A combined book already holds the serial slot; its ordinary local
+    // volumes still share the four-slot local limit, while linked volumes
+    // must not re-acquire the same serial slot.
+    final acquireGate = serial ? !skipSerialGate : true;
+    final acquired = !acquireGate || await gate.acquire(cancelled);
+    if (!acquired) return _comicWithSignals(novel, const ComicProfile());
+    // One slot is already held. Never block while reserving extra workers:
+    // several simultaneous shelf queries may already own the other slots.
+    var workers = 1;
+    if (!serial && !skipSerialGate && !isOmnibus(id)) {
+      while (workers < novel.chapters.length && gate.tryAcquire()) {
+        workers++;
       }
     }
-    return counts.withSignals(
-      prePaginated: novel.prePaginated,
-      pageDirection: novel.pageDirection,
+    ComicProfile result;
+    _StoredComicProfile? cacheRecord;
+    try {
+      if (cancelled?.call() == true) {
+        return _comicWithSignals(novel, const ComicProfile());
+      }
+      // Another query may have completed while this one waited for a slot.
+      if (_comicProfiles[id] case final ready?) {
+        return _comicWithSignals(novel, ready);
+      }
+      final startSource = _sources[id];
+      if (startSource != null && identical(_books[id], novel)) {
+        final stored = _storedComicProfiles[id];
+        final revision = _comicSourceRevision(startSource);
+        if (stored != null &&
+            !isIncompleteBook(id) &&
+            stored.revision == revision &&
+            stored.chapterCount == novel.chapters.length) {
+          final signature = await _comicChapterSignature(
+            id,
+            novel,
+            startSource,
+            cancelled,
+            workers,
+          );
+          if (cancelled?.call() == true) {
+            return _comicWithSignals(novel, const ComicProfile());
+          }
+          final latestSource = _sources[id];
+          if (signature != null &&
+              signature == stored.chapterSignature &&
+              identical(_books[id], novel) &&
+              latestSource != null &&
+              _comicSourceRevision(latestSource) == revision) {
+            _comicProfiles[id] = stored.profile;
+            return _comicWithSignals(novel, stored.profile);
+          }
+        }
+      }
+      if (cancelled?.call() == true) {
+        return _comicWithSignals(novel, const ComicProfile());
+      }
+      final scan = await _scanComicProfile(
+        id,
+        novel,
+        startSource,
+        cancelled,
+        onChapter,
+        workers,
+      );
+      result = _comicWithSignals(novel, scan.profile);
+      final currentSource = _sources[id];
+      final sameBook = identical(_books[id], novel);
+      final sameSource =
+          currentSource != null &&
+          startSource != null &&
+          _comicSourceRevision(currentSource) ==
+              _comicSourceRevision(startSource);
+      if (scan.complete &&
+          scan.chapterSignature != null &&
+          cancelled?.call() != true &&
+          sameBook &&
+          sameSource) {
+        // Confirm the chapter files/source stayed unchanged through the scan
+        // before caching, so an edit during scanning cannot leave a stale
+        // profile behind.
+        final signature = await _comicChapterSignature(
+          id,
+          novel,
+          startSource,
+          cancelled,
+          workers,
+        );
+        final latestSource = _sources[id];
+        if (signature == scan.chapterSignature &&
+            cancelled?.call() != true &&
+            identical(_books[id], novel) &&
+            latestSource != null &&
+            _comicSourceRevision(latestSource) ==
+                _comicSourceRevision(startSource)) {
+          // Only a complete scan of the same book instance and source revision
+          // is cached. A replaced or removed book, a changed source or a
+          // partial scan (missing/changed grant, damaged chapter) is retried
+          // next query.
+          _comicProfiles[id] = scan.profile;
+          if (!isIncompleteBook(id)) {
+            final stored = _StoredComicProfile(
+              revision: _comicSourceRevision(latestSource),
+              chapterCount: novel.chapters.length,
+              chapterSignature: signature!,
+              profile: scan.profile,
+            );
+            _storedComicProfiles[id] = stored;
+            cacheRecord = stored;
+          }
+        }
+      }
+    } finally {
+      if (acquireGate) {
+        for (var i = 0; i < workers; i++) {
+          gate.release();
+        }
+      }
+    }
+    if (cacheRecord != null) {
+      await _persistComicProfile(id, novel, cacheRecord);
+    }
+    return result;
+  }
+
+  Future<({ComicProfile profile, bool complete, String? chapterSignature})>
+  _scanComicProfile(
+    int id,
+    Novel novel,
+    Map<String, dynamic>? source,
+    bool Function()? cancelled,
+    void Function(int index, int chapterId, List<String> paragraphs)? onChapter,
+    int workers,
+  ) async {
+    final builder = ComicProfileBuilder();
+    final layout = source?['layoutFolder'];
+    final prefix = _richLayoutFolders.contains(layout) ? '$layout/' : '';
+    final linkedText = source?['linkedText'] is Map;
+    final linkedOriginal = source?['linkedOriginal'] is Map;
+    final stamps = List.filled(novel.chapters.length, '');
+    var complete = true;
+    await _readComicChapters(novel.chapters.length, workers, cancelled, (
+      index,
+    ) async {
+      final chapter = novel.chapters[index];
+      final file = File('${directory.path}/$id/${prefix}c${chapter.id}.txt');
+      try {
+        if (!linkedText) {
+          final stamp = await _comicChapterStamp(file);
+          if (cancelled?.call() == true) return;
+          if (stamp == null) {
+            complete = false;
+          } else {
+            stamps[index] = '${chapter.id}:$stamp';
+          }
+        }
+        if (onChapter != null && !linkedText && !linkedOriginal) {
+          final body = await chapterContent(id, chapter);
+          if (cancelled?.call() == true) return;
+          final paragraphs = ReaderRichBody.decode(body).paragraphs;
+          builder.addParagraphs(paragraphs);
+          onChapter(index, chapter.id, paragraphs);
+        } else {
+          final body = linkedText
+              ? await _linkedIndex(id).body(textAccess, index)
+              : await readLocalText(file);
+          if (cancelled?.call() == true) return;
+          if (!builder.addBodyChecked(body)) complete = false;
+        }
+      } catch (_) {
+        // A damaged chapter must not turn partial evidence into a cached result.
+        complete = false;
+      }
+    });
+    if (cancelled?.call() == true) complete = false;
+    if (!complete) {
+      return (
+        profile: builder.build(),
+        complete: false,
+        chapterSignature: null,
+      );
+    }
+    final String? signature;
+    if (linkedText) {
+      signature = _linkedComicSignature(novel.chapters, source?['linkedText']);
+    } else {
+      signature = _hashComicChapterStamps(stamps);
+    }
+    return (
+      profile: builder.build(),
+      complete: signature != null,
+      chapterSignature: signature,
     );
   }
 
-  Future<({ComicProfile profile, bool complete})> _scanComicProfile(
+  Future<String?> _comicChapterSignature(
     int id,
     Novel novel,
+    Map<String, dynamic> source,
+    bool Function()? cancelled,
+    int workers,
   ) async {
-    final builder = ComicProfileBuilder();
-    final layout = _sources[id]?['layoutFolder'];
-    final prefix = _richLayoutFolders.contains(layout) ? '$layout/' : '';
-    var complete = true;
-    for (var index = 0; index < novel.chapters.length; index++) {
-      try {
-        if (isLinkedText(id)) {
-          builder.addBody(await _linkedIndex(id).body(textAccess, index));
-        } else {
-          final file = File(
-            '${directory.path}/$id/${prefix}c${novel.chapters[index].id}.txt',
-          );
-          builder.addBody(await readLocalText(file));
-        }
-      } catch (_) {
-        // Missing, damaged or unauthorized chapters are skipped; remaining
-        // chapters still yield a profile and nothing is rewritten or cleared.
-        complete = false;
-      }
+    if (source['linkedText'] is Map) {
+      return _linkedComicSignature(novel.chapters, source['linkedText']);
     }
-    return (profile: builder.build(), complete: complete);
+    final layout = source['layoutFolder'];
+    final prefix = _richLayoutFolders.contains(layout) ? '$layout/' : '';
+    final stamps = List.filled(novel.chapters.length, '');
+    await _readComicChapters(novel.chapters.length, workers, cancelled, (
+      index,
+    ) async {
+      final chapter = novel.chapters[index];
+      final stamp = await _comicChapterStamp(
+        File('${directory.path}/$id/${prefix}c${chapter.id}.txt'),
+      );
+      if (stamp != null) stamps[index] = '${chapter.id}:$stamp';
+    });
+    if (cancelled?.call() == true || stamps.contains('')) return null;
+    return _hashComicChapterStamps(stamps);
+  }
+
+  Future<void> _persistComicProfile(
+    int id,
+    Novel novel,
+    _StoredComicProfile stored,
+  ) async {
+    final work = _writes.catchError((Object _) {}).then((_) async {
+      if (_disposed) return;
+      final source = _sources[id];
+      if (source == null || !identical(_books[id], novel)) return;
+      if (_comicSourceRevision(source) != stored.revision) return;
+      final target = File('${directory.path}/$id/book.json');
+      final Map<String, dynamic> record;
+      try {
+        record =
+            jsonDecode(await target.readAsString()) as Map<String, dynamic>;
+      } catch (_) {
+        return;
+      }
+      final diskSource = record['source'];
+      if (diskSource is! Map ||
+          _comicSourceRevision(Map<String, dynamic>.from(diskSource)) !=
+              stored.revision) {
+        return;
+      }
+      final diskChapters = record['chapters'];
+      if (diskChapters is! List ||
+          diskChapters.length != novel.chapters.length) {
+        return;
+      }
+      for (var i = 0; i < diskChapters.length; i++) {
+        final chapter = diskChapters[i];
+        if (chapter is! Map || chapter['id'] != novel.chapters[i].id) return;
+      }
+      final existing = _decodeStoredComicProfile(record['comicProfile']);
+      if (existing != null && existing.sameAs(stored)) return;
+      final encoded = jsonEncode({...record, 'comicProfile': stored.toJson()});
+      if (utf8.encode(encoded).length > _maxBookRecordBytes) return;
+      final next = File('${target.path}.comic-next');
+      try {
+        await next.writeAsString(encoded, flush: true);
+        await next.rename(target.path);
+      } catch (_) {
+        return;
+      } finally {
+        try {
+          if (await next.exists()) await next.delete();
+        } catch (_) {
+          /* A failed optional cache cleanup never affects detection. */
+        }
+      }
+    });
+    _writes = work.catchError((Object _) {});
+    try {
+      await work;
+    } catch (_) {
+      /* Detection still succeeds when the optional cache cannot be written. */
+    }
   }
 
   bool canResolveCoordinates(int id, Map<String, dynamic> position) {
@@ -698,10 +982,12 @@ const _richLayoutFolders = {
 };
 
 ComicProfile _mergeComicProfiles(Iterable<ComicProfile> profiles) {
+  var missingImages = 0;
   var imagePages = 0, totalUnits = 0, bodyChars = 0, prePaginated = false;
   ComicPageDirection? direction;
   for (final profile in profiles) {
     imagePages += profile.imagePages;
+    missingImages += profile.missingImages;
     totalUnits += profile.totalUnits;
     bodyChars += profile.bodyChars;
     prePaginated = prePaginated || profile.prePaginated;
@@ -709,9 +995,271 @@ ComicProfile _mergeComicProfiles(Iterable<ComicProfile> profiles) {
   }
   return ComicProfile(
     imagePages: imagePages,
+    missingImages: missingImages,
     totalUnits: totalUnits,
     bodyChars: bodyChars,
     prePaginated: prePaginated,
     pageDirection: direction,
   );
+}
+
+const _comicProfileCacheVersion = 1;
+final _comicHashPattern = RegExp(r'^[a-f0-9]{64}$');
+
+ComicProfile _comicWithSignals(Novel novel, ComicProfile profile) {
+  return profile.withSignals(
+    prePaginated: novel.prePaginated,
+    pageDirection: novel.pageDirection,
+  );
+}
+
+/// Immutable cache record stored next to `book.json` fields. It keeps raw
+/// counts, a source-revision fingerprint, chapter count and a cheap chapter
+/// change signature so a cold start can trust or discard it locally.
+class _StoredComicProfile {
+  const _StoredComicProfile({
+    required this.revision,
+    required this.chapterCount,
+    required this.chapterSignature,
+    required this.profile,
+  });
+
+  final String revision;
+  final int chapterCount;
+  final String chapterSignature;
+  final ComicProfile profile;
+
+  Map<String, Object?> toJson() => {
+    'version': _comicProfileCacheVersion,
+    'revision': revision,
+    'chapterCount': chapterCount,
+    'chapterSignature': chapterSignature,
+    'profile': {
+      'imagePages': profile.imagePages,
+      if (profile.missingImages > 0) 'missingImages': profile.missingImages,
+      'totalUnits': profile.totalUnits,
+      'bodyChars': profile.bodyChars,
+    },
+  };
+
+  bool sameAs(_StoredComicProfile other) =>
+      revision == other.revision &&
+      chapterCount == other.chapterCount &&
+      chapterSignature == other.chapterSignature &&
+      profile == other.profile;
+}
+
+_StoredComicProfile? _decodeStoredComicProfile(Object? raw) {
+  if (raw is! Map || raw['version'] != _comicProfileCacheVersion) return null;
+  final revision = raw['revision'];
+  final chapterCount = raw['chapterCount'];
+  final signature = raw['chapterSignature'];
+  final profile = raw['profile'];
+  if (revision is! String || !_comicHashPattern.hasMatch(revision)) return null;
+  if (chapterCount is! int || chapterCount < 1 || chapterCount > 100000) {
+    return null;
+  }
+  if (signature is! String || !_comicHashPattern.hasMatch(signature)) {
+    return null;
+  }
+  if (profile is! Map) return null;
+  int? count(String key) {
+    final value = profile[key];
+    if (value == null) return 0;
+    if (value is! int || value < 0) return null;
+    return value;
+  }
+
+  final imagePages = count('imagePages');
+  final missingImages = count('missingImages');
+  final totalUnits = count('totalUnits');
+  final bodyChars = count('bodyChars');
+  if (imagePages == null ||
+      missingImages == null ||
+      totalUnits == null ||
+      bodyChars == null ||
+      missingImages > imagePages ||
+      totalUnits < imagePages) {
+    return null;
+  }
+  return _StoredComicProfile(
+    revision: revision,
+    chapterCount: chapterCount,
+    chapterSignature: signature,
+    profile: ComicProfile(
+      imagePages: imagePages,
+      missingImages: missingImages,
+      totalUnits: totalUnits,
+      bodyChars: bodyChars,
+    ),
+  );
+}
+
+/// Source fields that determine chapter bytes or how they are decoded. User
+/// metadata, import timestamps and grant references are intentionally excluded
+/// so ordinary edits and renewed grants keep a valid profile.
+String _comicSourceRevision(Map<String, dynamic> source) {
+  Object options;
+  try {
+    options = LocalImportOptions.fromJson(
+      source['importOptions'],
+    ).effective.toJson();
+  } catch (_) {
+    options = source['importOptions'];
+  }
+  final linked = source['linkedText'];
+  final original = source['linkedOriginal'];
+  return sha256
+      .convert(
+        utf8.encode(
+          jsonEncode([
+            source['digest'],
+            source['name'],
+            source['parser'] ?? 1,
+            source['richText'] ?? 0,
+            source['layoutFolder'] ?? '',
+            source['imageSizing'] ?? 0,
+            source['epubMarkup'] ?? 0,
+            source['publisherSpacing'] ?? 0,
+            source['publisherLanguages'] ?? 0,
+            source['epubNavigation'] ?? 0,
+            options,
+            if (linked is Map) ...[
+              'linkedText',
+              linked['digest'],
+              linked['encoding'],
+              linked['size'],
+            ],
+            if (original is Map) ...[
+              'linkedOriginal',
+              original['digest'],
+              original['size'],
+            ],
+          ]),
+        ),
+      )
+      .toString();
+}
+
+Future<FileStat?> _comicFileStat(File file) async {
+  try {
+    final stat = await file.stat();
+    return stat.type == FileSystemEntityType.file ? stat : null;
+  } on FileSystemException {
+    return null;
+  }
+}
+
+Future<String?> _comicChapterStamp(File plain) async {
+  final direct = await _comicFileStat(plain);
+  if (direct != null) {
+    return 'p:${direct.size}:${direct.modified.microsecondsSinceEpoch}';
+  }
+  final packed = await _comicFileStat(File('${plain.path}.gz'));
+  if (packed != null) {
+    return 'g:${packed.size}:${packed.modified.microsecondsSinceEpoch}';
+  }
+  return null;
+}
+
+String _hashComicChapterStamps(List<String> stamps) =>
+    sha256.convert(utf8.encode(stamps.join('\n'))).toString();
+
+String? _linkedComicSignature(List<NovelChapter> chapters, Object? linkedText) {
+  if (linkedText is! Map) return null;
+  final ranges = linkedText['ranges'];
+  if (ranges is! List || ranges.length != chapters.length) return null;
+  try {
+    return sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              'linked-v1',
+              [for (final chapter in chapters) chapter.id],
+              ranges,
+            ]),
+          ),
+        )
+        .toString();
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<String?> _folderComicChapterSignature(
+  String folder,
+  List<NovelChapter> chapters,
+) async {
+  final stamps = <String>[];
+  for (final chapter in chapters) {
+    final stamp = await _comicChapterStamp(File('$folder/c${chapter.id}.txt'));
+    if (stamp == null) return null;
+    stamps.add('${chapter.id}:$stamp');
+  }
+  return _hashComicChapterStamps(stamps);
+}
+
+Future<void> _readComicChapters(
+  int length,
+  int workers,
+  bool Function()? cancelled,
+  Future<void> Function(int index) read,
+) async {
+  var next = 0;
+  Future<void> worker() async {
+    while (next < length && cancelled?.call() != true) {
+      await read(next++);
+    }
+  }
+
+  await Future.wait(List.generate(workers, (_) => worker()));
+}
+
+/// Limits concurrent chapter I/O for ordinary local books to four while linked
+/// and combined books run one at a time. Waiting callers notice cancellation
+/// without starting a scan or touching the cache.
+class _ComicScanGate {
+  _ComicScanGate(this.limit);
+  final int limit;
+  int _active = 0;
+  final List<Completer<void>> _waiters = [];
+
+  bool tryAcquire() {
+    if (_active >= limit) return false;
+    _active++;
+    return true;
+  }
+
+  Future<bool> acquire(bool Function()? cancelled) async {
+    if (cancelled?.call() == true) return false;
+    while (true) {
+      if (cancelled?.call() == true) return false;
+      if (tryAcquire()) return true;
+      final waiter = Completer<void>();
+      _waiters.add(waiter);
+      while (!waiter.isCompleted) {
+        if (cancelled?.call() == true) {
+          _waiters.remove(waiter);
+          if (!waiter.isCompleted) waiter.complete();
+          return false;
+        }
+        await Future.any([
+          waiter.future,
+          Future<void>.delayed(const Duration(milliseconds: 20)),
+        ]);
+      }
+      if (cancelled?.call() == true) return false;
+    }
+  }
+
+  void release() {
+    if (_active > 0) _active--;
+    while (_waiters.isNotEmpty) {
+      final waiter = _waiters.removeAt(0);
+      if (!waiter.isCompleted) {
+        waiter.complete();
+        break;
+      }
+    }
+  }
 }

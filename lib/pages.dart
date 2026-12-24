@@ -1560,6 +1560,15 @@ class _ShelfPageState extends State<ShelfPage>
   late final AnimationController _modeTransition;
   final _gridViewport = ValueNotifier<BookGridViewport?>(null);
   late bool _lastCacheOnly;
+  ComicProfileCache? _shelfProfiles;
+
+  void _bindShelfProfiles() {
+    final store = _offline?.local;
+    if (identical(store, _shelfProfiles?.books)) return;
+    _shelfProfiles?.dispose();
+    _shelfProfiles = store == null ? null : ComicProfileCache(store);
+  }
+
   final _cacheAvailability = ValueNotifier(0);
   Set<int> _availableIds = const {};
   bool _cacheLoaded = false, _cacheFailed = false;
@@ -1597,6 +1606,7 @@ class _ShelfPageState extends State<ShelfPage>
   @override
   void initState() {
     super.initState();
+    _bindShelfProfiles();
     _bookIndex = {for (final book in widget.books) book.id: book};
     _changes.addListener(_invalidateProjection);
     _modeTransition = AnimationController(
@@ -1617,6 +1627,7 @@ class _ShelfPageState extends State<ShelfPage>
   @override
   void didUpdateWidget(ShelfPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _bindShelfProfiles();
     _bookIndex = {for (final book in widget.books) book.id: book};
     _invalidateProjection();
   }
@@ -1681,6 +1692,7 @@ class _ShelfPageState extends State<ShelfPage>
 
   @override
   void dispose() {
+    _shelfProfiles?.dispose();
     _changes.removeListener(_invalidateProjection);
     widget.navigation?.removeListener(_modeChanged);
     state.navigationChanges.removeListener(_modeChanged);
@@ -1780,6 +1792,14 @@ class _ShelfPageState extends State<ShelfPage>
       reduceMotion: state.reduceMotion,
       animateEntrance: true,
       repeatFill: state.shelfPreferences.shouldRepeatFill,
+      badgeBuilder: (book) => isLocalBook(book.id) && _shelfProfiles != null
+          ? ComicLibraryBadge(
+              bookId: book.id,
+              organization: state.organization,
+              cache: _shelfProfiles,
+              shelf: true,
+            )
+          : null,
       sourceLabel: state.combinedShelf
           ? (book) => bookshelfSource(book.id, _offline)
           : null,
@@ -5983,6 +6003,10 @@ class _ReaderPageState extends State<ReaderPage>
   bool _comicPagesLoading = false;
   String? _comicPagesError;
   ComicPageSequence? _comicPages;
+  ComicIncrementalSequence? _comicSequence;
+  int? _comicFrame;
+  List<ComicChapterInfo> _comicChapters = const [];
+  bool _comicBackgroundLoading = false;
   ComicReaderPreferences? _comicReaderPrefs;
   int _comicPageIndex = 0;
   int _comicTargetChapterId = 0;
@@ -6019,6 +6043,18 @@ class _ReaderPageState extends State<ReaderPage>
       _comicMode = false;
       return;
     }
+    // A fixed-layout (`pre-paginated`) book is a strong comic signal: open
+    // directly without running the full content scan. Manual novel override
+    // above always wins.
+    final prePaginated =
+        _sourceBook.prePaginated ||
+        (_comicStore?.book(widget.novel.id)?.prePaginated ?? false);
+    if (prePaginated) {
+      _comicRouteKnown = true;
+      _comicMode = true;
+      _startComicPages(seed: true);
+      return;
+    }
     _comicRouteKnown = false;
     final generation = ++_comicSession;
     unawaited(_resolveAutoComicRoute(generation));
@@ -6026,15 +6062,29 @@ class _ReaderPageState extends State<ReaderPage>
 
   Future<void> _resolveAutoComicRoute(int generation) async {
     bool comic = false;
+    final scanned = <int, List<ComicReaderPage>>{};
     try {
       final detector = widget.comicDetectionForTest;
       if (detector != null) {
         comic = await detector(widget.novel.id);
       } else if (_comicStore case final store?) {
+        final source = store.book(widget.novel.id);
         final detection = await store.comicDetection(
           widget.novel.id,
           thresholds: widget.state.organization.comicThresholds,
+          cancelled: () => !mounted || generation != _comicSession,
+          onChapter: (index, id, paragraphs) {
+            if (index < _sourceBook.chapters.length &&
+                _sourceBook.chapters[index].id == id) {
+              scanned[index] = comicPagesFromParagraphs(
+                paragraphs: paragraphs,
+                chapterIndex: index,
+                chapterId: id,
+              );
+            }
+          },
         );
+        if (!identical(source, store.book(widget.novel.id))) scanned.clear();
         comic = detection?.isComic == true;
       }
     } catch (_) {
@@ -6045,25 +6095,52 @@ class _ReaderPageState extends State<ReaderPage>
       _comicRouteKnown = true;
       _comicMode = comic;
     });
-    if (comic) _startComicPages(seed: true);
+    if (comic) _startComicPages(seed: true, scanned: scanned);
   }
 
-  /// Loads the flattened comic page list for the current book. When [seed] is
-  /// true the saved reading coordinate (or the chapter chosen by a jump from
-  /// the text reader) becomes the comic start coordinate.
-  void _startComicPages({bool seed = false}) {
+  /// Loads the comic page list incrementally by chapter for the current book.
+  /// When [seed] is true the saved reading coordinate (or the chapter chosen
+  /// by a jump from the text reader) becomes the comic start coordinate.
+  /// [scanned] reuses chapter pages already produced during auto detection.
+  void _startComicPages({
+    bool seed = false,
+    Map<int, List<ComicReaderPage>> scanned = const {},
+  }) {
     final generation = ++_comicSession;
+    _comicSequence?.cancel();
+    _comicSequence = null;
+    _comicChapters = const [];
+    _comicBackgroundLoading = false;
     final store = _comicStore;
     if (store == null) {
       _comicPagesError = '无法读取本地漫画页面';
       _comicPagesLoading = false;
+      _comicPages = null;
       return;
     }
     _comicPagesLoading = true;
     _comicPagesError = null;
     _comicPages = null;
     if (seed) _seedComicTarget();
-    unawaited(_loadComicPages(generation, store));
+    final book = _sourceBook;
+    final manager = ComicIncrementalSequence(
+      novel: book,
+      loadBody: (_, chapter) => store.chapterContent(book.id, chapter),
+      concurrency: store.isLinkedBook(book.id) || store.isOmnibus(book.id)
+          ? 1
+          : 4,
+      scanned: scanned,
+      targetChapterId: _comicTargetChapterId,
+      targetParagraph: _comicTargetParagraph,
+      cancelled: () => !mounted || generation != _comicSession,
+      onChanged: (sequence) => _onComicSequenceChanged(generation, sequence),
+      onSettled: (sequence) => _onComicSequenceSettled(generation, sequence),
+    );
+    _comicSequence = manager;
+    manager.start();
+    // Reuse a synchronous snapshot (for example chapters already scanned by
+    // detection) without waiting for an extra frame.
+    _applyComicSequenceState(manager, initial: true);
   }
 
   /// Restores the saved reading coordinate `(chapterId, paragraph)` as the
@@ -6090,46 +6167,99 @@ class _ReaderPageState extends State<ReaderPage>
     }
   }
 
-  Future<void> _loadComicPages(int generation, LocalBookStore store) async {
-    try {
-      final sequence = await loadComicPagesFromStore(
-        store: store,
-        novel: _sourceBook,
-      );
-      if (!mounted || generation != _comicSession) return;
-      if (sequence.unreadableChapters > 0) {
-        if (sequence.isEmpty) {
-          throw const FormatException('漫画页面读取失败');
-        }
-        showNovelFeedback(
-          context,
-          '有 ${sequence.unreadableChapters} 个章节读取失败，已跳过',
+  void _applyComicSequenceState(
+    ComicIncrementalSequence manager, {
+    required bool initial,
+  }) {
+    final snapshot = manager.snapshot;
+    _comicChapters = manager.chapters;
+    _comicBackgroundLoading = !manager.isComplete && manager.hasPendingChapters;
+    if (manager.isComplete &&
+        manager.failedChapters > 0 &&
+        (snapshot == null || snapshot.isEmpty)) {
+      _comicPages = null;
+      _comicPagesError = '漫画页面读取失败';
+      _comicPagesLoading = false;
+      return;
+    }
+    if (snapshot == null) return;
+    final firstScreen = initial || _comicPages == null;
+    _comicPages = snapshot;
+    _comicPageIndex = 0;
+    _comicPagesError = null;
+    _comicPagesLoading = false;
+    final targetChapterIndex = _sourceBook.chapters.indexWhere(
+      (c) => c.id == _comicTargetChapterId,
+    );
+    final exact = snapshot.exactIndexFor(
+      _comicTargetChapterId,
+      _comicTargetParagraph,
+    );
+    final resolved =
+        exact ??
+        snapshot.indexFor(
+          chapterId: _comicTargetChapterId,
+          paragraph: _comicTargetParagraph,
+          chapterIndex: targetChapterIndex >= 0 ? targetChapterIndex : null,
         );
-      }
-      final resolved = sequence.indexFor(
-        chapterId: _comicTargetChapterId,
-        paragraph: _comicTargetParagraph,
-        chapterIndex: _sourceBook.chapters.indexWhere(
-          (c) => c.id == _comicTargetChapterId,
-        ),
-      );
-      setState(() {
-        _comicPages = sequence;
-        _comicPageIndex = resolved ?? 0;
-        if (sequence[_comicPageIndex] case final page?) {
+    if (resolved != null) {
+      _comicPageIndex = resolved;
+      final page = snapshot[resolved];
+      if (page != null && (firstScreen || exact != null)) {
+        if (firstScreen) {
+          // A missing/empty/failed target chapter falls back to an existing
+          // page; keep later snapshots anchored to that real coordinate.
           _comicTargetChapterId = page.chapterId;
           _comicTargetParagraph = page.paragraph;
-          _chapter = page.chapterIndex;
         }
-        _comicPagesLoading = false;
-        _comicPagesError = null;
-      });
-    } catch (_) {
-      if (!mounted || generation != _comicSession) return;
-      setState(() {
-        _comicPagesLoading = false;
-        _comicPagesError = '漫画页面读取失败';
-      });
+        _chapter = page.chapterIndex;
+      }
+    }
+  }
+
+  void _onComicSequenceChanged(
+    int generation,
+    ComicIncrementalSequence manager,
+  ) {
+    if (!mounted ||
+        generation != _comicSession ||
+        !identical(manager, _comicSequence)) {
+      return;
+    }
+    // Deliver the target immediately. Coalesce remaining file completions
+    // before rebuilding the global page and chapter lists.
+    if (_comicPages == null || manager.isComplete) {
+      if (_comicFrame case final frame?) {
+        SchedulerBinding.instance.cancelFrameCallbackWithId(frame);
+        _comicFrame = null;
+      }
+      setState(() => _applyComicSequenceState(manager, initial: false));
+      return;
+    }
+    _comicFrame ??= SchedulerBinding.instance.scheduleFrameCallback((_) {
+      _comicFrame = null;
+      if (!mounted ||
+          generation != _comicSession ||
+          !identical(manager, _comicSequence)) {
+        return;
+      }
+      setState(() => _applyComicSequenceState(manager, initial: false));
+    });
+  }
+
+  void _onComicSequenceSettled(
+    int generation,
+    ComicIncrementalSequence manager,
+  ) {
+    if (!mounted ||
+        generation != _comicSession ||
+        !identical(manager, _comicSequence)) {
+      return;
+    }
+    final failed = manager.failedChapters;
+    final snapshot = manager.snapshot;
+    if (failed > 0 && snapshot != null && snapshot.isNotEmpty) {
+      showNovelFeedback(context, '有 $failed 个章节读取失败，已跳过');
     }
   }
 
@@ -6262,6 +6392,10 @@ class _ReaderPageState extends State<ReaderPage>
     final paragraph = _comicTargetParagraph;
     // Drops any pending comic page load or scroll refinement.
     _comicSession++;
+    _comicSequence?.cancel();
+    _comicSequence = null;
+    _comicChapters = const [];
+    _comicBackgroundLoading = false;
     setState(() => _comicMode = false);
     unawaited(_persistComicOverride(ComicModeOverride.novel));
     final chapter = _sourceBook.chapters.indexWhere((c) => c.id == chapterId);
@@ -6310,6 +6444,18 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   void _retryComicPages() {
+    final manager = _comicSequence;
+    if (manager != null && manager.failedChapters > 0) {
+      final hadPages = manager.snapshot?.isNotEmpty ?? false;
+      setState(() {
+        _comicPagesError = null;
+        if (!hadPages) {
+          _comicPages = null;
+          _comicPagesLoading = true;
+        }
+      });
+      if (manager.retryFailed()) return;
+    }
     _startComicPages();
     setState(() {});
   }
@@ -6340,7 +6486,7 @@ class _ReaderPageState extends State<ReaderPage>
         : Colors.black87;
     Widget body;
     final sequence = _comicPages;
-    if (_comicPagesLoading || sequence == null) {
+    if (sequence == null) {
       body = ColoredBox(
         color: canvas,
         child: Center(
@@ -6401,6 +6547,16 @@ class _ReaderPageState extends State<ReaderPage>
         onExit: _exitReader,
         onSwitchToNovel: _switchComicToNovel,
         state: widget.state,
+        chapters: _comicChapters,
+        backgroundLoading: _comicBackgroundLoading,
+        onRequestChapter: (index) {
+          final manager = _comicSequence;
+          if (manager == null) return;
+          manager.prioritizeChapter(index);
+          if (mounted) {
+            setState(() => _comicChapters = manager.chapters);
+          }
+        },
         marks: comicPageMarksFromBookmarks(
           sequence,
           widget.state.bookmarksFor(_sourceBook.id),
@@ -7030,6 +7186,9 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   void dispose() {
+    _comicSession++;
+    _comicSequence?.cancel();
+    _comicSequence = null;
     widget.state.bookmarkChanges.removeListener(_comicBookmarksChanged);
     widget.state.illustrationChanges.removeListener(_illustrationLayoutChanged);
     _selection.removeListener(_syncReadingActivity);
@@ -10076,6 +10235,9 @@ class _ReaderPageState extends State<ReaderPage>
     if (!await _confirmReadingDetour() || !mounted) return;
     await _presentReadingMoment();
     if (!mounted) return;
+    _comicSession++;
+    _comicSequence?.cancel();
+    _comicSequence = null;
     setState(() => _allowExit = true);
     await WidgetsBinding.instance.endOfFrame;
     if (mounted) Navigator.pop(context);

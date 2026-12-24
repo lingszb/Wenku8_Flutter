@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'catalog.dart';
+import 'comic_detection.dart';
 import 'local_document_input.dart';
 import 'local_import_options.dart';
 import 'local_text_import.dart';
@@ -37,6 +38,7 @@ typedef LocalLinkedTextIndexResult = ({
   List<NovelChapter> chapters,
   List<List<int>> checkpoints,
   List<List<int>> ranges,
+  ComicProfile profile,
 });
 
 /// Builds the unchanged sparse index off the UI isolate and verifies the exact
@@ -87,10 +89,12 @@ Future<LocalLinkedTextIndexResult> indexLinkedTextInput(
       }
     }
 
+    final builder = ComicProfileBuilder();
     final parsed = await indexTextChapters(
       chunks(),
       job.name,
       options: job.options,
+      onChapter: (_, paragraphs) => builder.addParagraphs(paragraphs),
     );
     hash.close();
     hashClosed = true;
@@ -101,6 +105,7 @@ Future<LocalLinkedTextIndexResult> indexLinkedTextInput(
       chapters: parsed.chapters,
       checkpoints: checkpoints,
       ranges: parsed.ranges,
+      profile: builder.build(),
     );
   } finally {
     if (!hashClosed) hash.close();

@@ -93,6 +93,7 @@ bool resolveComicMode({
 class ComicProfile {
   const ComicProfile({
     this.imagePages = 0,
+    this.missingImages = 0,
     this.totalUnits = 0,
     this.bodyChars = 0,
     this.prePaginated = false,
@@ -101,6 +102,10 @@ class ComicProfile {
 
   /// Pure-image logical units.
   final int imagePages;
+
+  /// Missing illustration markers still inform detection but have no image.
+  final int missingImages;
+  int get imageCount => imagePages - missingImages;
 
   /// All logical units: non-empty text paragraphs plus [imagePages].
   final int totalUnits;
@@ -127,6 +132,7 @@ class ComicProfile {
     ComicPageDirection? pageDirection,
   }) => ComicProfile(
     imagePages: imagePages,
+    missingImages: missingImages,
     totalUnits: totalUnits,
     bodyChars: bodyChars,
     prePaginated: prePaginated,
@@ -135,6 +141,7 @@ class ComicProfile {
 
   Map<String, Object?> toJson() => {
     'imagePages': imagePages,
+    if (missingImages > 0) 'missingImages': missingImages,
     'totalUnits': totalUnits,
     'bodyChars': bodyChars,
     if (prePaginated) 'prePaginated': true,
@@ -152,6 +159,7 @@ class ComicProfile {
     final imagePages = count('imagePages');
     return ComicProfile(
       imagePages: imagePages,
+      missingImages: math.min(imagePages, count('missingImages')),
       totalUnits: math.max(count('totalUnits'), imagePages),
       bodyChars: count('bodyChars'),
       prePaginated: value['prePaginated'] == true,
@@ -163,6 +171,7 @@ class ComicProfile {
   bool operator ==(Object other) =>
       other is ComicProfile &&
       other.imagePages == imagePages &&
+      other.missingImages == missingImages &&
       other.totalUnits == totalUnits &&
       other.bodyChars == bodyChars &&
       other.prePaginated == prePaginated &&
@@ -171,6 +180,7 @@ class ComicProfile {
   @override
   int get hashCode => Object.hash(
     imagePages,
+    missingImages,
     totalUnits,
     bodyChars,
     prePaginated,
@@ -184,16 +194,46 @@ class ComicProfile {
       'pageDirection: ${pageDirection?.name})';
 }
 
-final _whitespace = RegExp(r'[\s\u3000\u00a0]+');
 const _missingIllustrationPlaceholder = '[插图]';
+const _illustrationMarker = '<!--image-->';
 
-int _nonWhitespaceChars(String text) =>
-    text.replaceAll(_whitespace, '').runes.length;
+// Matches the ECMAScript `\s` set plus the full-width spaces, without
+// allocating a stripped copy of every paragraph during import or scans.
+bool _isWhitespace(int unit) =>
+    unit == 0x20 ||
+    unit == 0x09 ||
+    unit == 0x0A ||
+    unit == 0x0B ||
+    unit == 0x0C ||
+    unit == 0x0D ||
+    (unit >= 0x2000 && unit <= 0x200A) ||
+    unit == 0xA0 ||
+    unit == 0x1680 ||
+    unit == 0x2028 ||
+    unit == 0x2029 ||
+    unit == 0x202F ||
+    unit == 0x205F ||
+    unit == 0x3000 ||
+    unit == 0xFEFF;
+
+int _nonWhitespaceChars(String text) {
+  var count = 0;
+  for (var i = 0; i < text.length; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit >= 0xD800 && unit <= 0xDBFF && i + 1 < text.length) {
+      final next = text.codeUnitAt(i + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) i++;
+    }
+    if (!_isWhitespace(unit)) count++;
+  }
+  return count;
+}
 
 /// Incrementally counts logical units per chapter body so callers can stream
 /// large books without holding every chapter in memory at once.
 class ComicProfileBuilder {
   int _imagePages = 0;
+  int _missingImages = 0;
   int _textUnits = 0;
   int _bodyChars = 0;
 
@@ -201,21 +241,38 @@ class ComicProfileBuilder {
   /// plain text. A malformed body is ignored so one damaged chapter cannot
   /// fail or clear the rest of the book.
   void addBody(String body) {
+    addBodyChecked(body);
+  }
+
+  /// Like [addBody], but reports whether [body] decoded cleanly. Scans use the
+  /// result to keep damaged or partial books out of the persistent cache.
+  bool addBodyChecked(String body) {
     final List<String> paragraphs;
     try {
       paragraphs = ReaderRichBody.decode(body).paragraphs;
     } catch (_) {
-      return;
+      return false;
     }
+    addParagraphs(paragraphs);
+    return true;
+  }
+
+  void addParagraphs(List<String> paragraphs) {
     for (final paragraph in paragraphs) {
-      if (readerIllustrationUrl(paragraph) != null ||
-          paragraph.trim() == _missingIllustrationPlaceholder) {
+      final text = paragraph.trim();
+      if (text.isEmpty) continue;
+      if (text == _missingIllustrationPlaceholder) {
+        _missingImages++;
         _imagePages++;
         continue;
       }
-      if (paragraph.trim().isEmpty) continue;
+      if (text.startsWith(_illustrationMarker) &&
+          readerIllustrationUrl(text) != null) {
+        _imagePages++;
+        continue;
+      }
       _textUnits++;
-      _bodyChars += _nonWhitespaceChars(paragraph);
+      _bodyChars += _nonWhitespaceChars(text);
     }
   }
 
@@ -224,6 +281,7 @@ class ComicProfileBuilder {
     ComicPageDirection? pageDirection,
   }) => ComicProfile(
     imagePages: _imagePages,
+    missingImages: _missingImages,
     totalUnits: _imagePages + _textUnits,
     bodyChars: _bodyChars,
     prePaginated: prePaginated,

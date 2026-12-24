@@ -4,17 +4,20 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wenku8_flutter/catalog.dart';
 import 'package:wenku8_flutter/comic_detection.dart';
+import 'package:wenku8_flutter/comic_reader_pages.dart';
 import 'package:wenku8_flutter/comic_reader_preferences.dart';
 import 'package:wenku8_flutter/epub_rich_text.dart';
 import 'package:wenku8_flutter/library_backup.dart';
 import 'package:wenku8_flutter/library_state.dart';
 import 'package:wenku8_flutter/local_books.dart';
 import 'package:wenku8_flutter/local_epub_markup.dart';
+import 'package:wenku8_flutter/local_import_options.dart';
 import 'package:wenku8_flutter/local_library_preferences.dart';
 import 'package:wenku8_flutter/local_text_reference.dart';
 import 'package:wenku8_flutter/reader_rich_content.dart';
@@ -214,6 +217,27 @@ Uint8List _prePaginatedEpub({
     extraMetadata: extraMetadata,
   );
 }
+
+Future<ComicProfile> _analyzeStoredBook(LocalBookStore store, int id) async {
+  final novel = store.book(id)!;
+  final builder = ComicProfileBuilder();
+  for (final chapter in novel.chapters) {
+    builder.addBody(await store.chapterContent(id, chapter));
+  }
+  return builder.build();
+}
+
+Future<Map<String, dynamic>> _readBookRecord(Directory root, int id) async =>
+    jsonDecode(await File('${root.path}/$id/book.json').readAsString())
+        as Map<String, dynamic>;
+
+Future<void> _writeBookRecord(
+  Directory root,
+  int id,
+  Map<String, dynamic> record,
+) => File(
+  '${root.path}/$id/book.json',
+).writeAsString(jsonEncode(record), flush: true);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -558,8 +582,48 @@ void main() {
       expect(store.book(id)!.genre, '本地导入');
       expect(store.book(id)!.tags, isEmpty);
 
-      final result = await store.comicDetection(id);
+      // Simulate the actual reader after a cold restart: passing a paragraph
+      // observer must not invalidate the profile saved by the importer.
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      var hits = 0;
+      final cached = await store.comicDetection(
+        id,
+        onChapter: (_, _, _) => hits++,
+      );
+      expect(cached?.isComic, isTrue);
+      expect(hits, 0);
+      // A legacy book without metadata must still reuse its scanned pages.
+      final legacy = await _readBookRecord(root, id);
+      legacy.remove('comicProfile');
+      await _writeBookRecord(root, id, legacy);
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      final scanned = <int, List<ComicReaderPage>>{};
+      final result = await store.comicDetection(
+        id,
+        onChapter: (index, chapterId, paragraphs) {
+          scanned[index] = comicPagesFromParagraphs(
+            paragraphs: paragraphs,
+            chapterIndex: index,
+            chapterId: chapterId,
+          );
+        },
+      );
       expect(result?.isComic, isTrue);
+      var extraReads = 0;
+      final pages = await buildComicPageSequence(
+        novel: store.book(id)!,
+        scanned: scanned,
+        loadBody: (_, chapter) {
+          extraReads++;
+          return store.chapterContent(id, chapter);
+        },
+      );
+      expect(extraReads, 0);
+      expect(pages.length, 190);
       expect(store.book(id)!.genre, '本地导入');
       expect(store.book(id)!.tags, isEmpty);
 
@@ -1126,6 +1190,20 @@ void main() {
     expect(access.calls, 2);
   });
 
+  test(
+    'display count excludes missing image markers without changing detection',
+    () {
+      final profile = analyzeComicBodies([
+        '[插图]\n\n<!--image-->wenku-local://1610612736/img-1.png<!--image-->\n\n 文 字 ',
+      ]).withSignals(prePaginated: true);
+      expect(profile.imagePages, 2);
+      expect(profile.imageCount, 1);
+      expect(profile.bodyChars, 2);
+      expect(ComicProfile.fromJson(profile.toJson()), profile);
+      expect(ComicProfile.fromJson({'imagePages': 3}).imageCount, 3);
+    },
+  );
+
   test('analyzer counts rich and plain bodies and skips malformed ones', () {
     final rich = ReaderRichBody(
       ['<!--image-->https://example.com/a.png<!--image-->', '封面说明', '第二段', ''],
@@ -1185,13 +1263,17 @@ void main() {
     final recovered = await store.comicProfile(id);
     expect(recovered!.imagePages, 25);
     expect(recovered.totalUnits, 25);
+    // The complete scan now writes a fresh cache record for the restored files.
+    final recordAfterRecovery = await File(recordPath).readAsString();
+    expect(recordAfterRecovery, isNot(recordBefore));
+    expect(recordAfterRecovery, contains('"imagePages":25'));
 
     // A complete scan is cached for this store instance until invalidated.
     final c7 = File('${root.path}/$id/c7.txt');
     await c7.writeAsString(ReaderRichBody(const ['纯文本']).encode());
     final cached = await store.comicProfile(id);
     expect(cached!.imagePages, 25);
-    expect(await File(recordPath).readAsString(), recordBefore);
+    expect(await File(recordPath).readAsString(), recordAfterRecovery);
 
     store.dispose();
     store = LocalBookStore(root);
@@ -1248,6 +1330,541 @@ void main() {
       expect(backfilled?.reasons, [ComicDetectionReason.prePaginated]);
     },
   );
+
+  test(
+    'import records raw comic profiles for EPUB and TXT without a disk rescan',
+    () async {
+      final root = await Directory.systemTemp.createTemp('comic-import-');
+      final store = LocalBookStore(root);
+      addTearDown(() async {
+        store.dispose();
+        await root.delete(recursive: true);
+      });
+      Future<void> verify(
+        String label,
+        LocalBookInput input, {
+        LocalImportOptions options = const LocalImportOptions(),
+        required bool comic,
+        bool prePaginated = false,
+      }) async {
+        final book = await store.import(input, options: options);
+        final record = await _readBookRecord(root, book.id);
+        final cached = record['comicProfile'];
+        expect(cached, isA<Map>(), reason: label);
+        final map = cached as Map;
+        expect(map['version'], 1, reason: label);
+        expect(
+          map['revision'],
+          matches(RegExp(r'^[a-f0-9]{64}$')),
+          reason: label,
+        );
+        expect(
+          map['chapterSignature'],
+          matches(RegExp(r'^[a-f0-9]{64}$')),
+          reason: label,
+        );
+        expect(map['chapterCount'], book.chapters.length, reason: label);
+        final rawProfile = Map<String, dynamic>.from(map['profile'] as Map);
+        // Raw statistics only: no stored classification or fixed decision.
+        expect(rawProfile.containsKey('isComic'), isFalse, reason: label);
+        expect(rawProfile.containsKey('mode'), isFalse, reason: label);
+        expect(
+          rawProfile.keys,
+          containsAll(['imagePages', 'totalUnits', 'bodyChars']),
+          reason: label,
+        );
+        final expected = await _analyzeStoredBook(store, book.id);
+        final profile = await store.comicProfile(book.id);
+        expect(profile, isNotNull, reason: label);
+        expect(profile!.imagePages, expected.imagePages, reason: label);
+        expect(profile.missingImages, expected.missingImages, reason: label);
+        expect(profile.totalUnits, expected.totalUnits, reason: label);
+        expect(profile.bodyChars, expected.bodyChars, reason: label);
+        expect(rawProfile['imagePages'], expected.imagePages, reason: label);
+        expect(rawProfile['totalUnits'], expected.totalUnits, reason: label);
+        expect(profile.prePaginated, prePaginated, reason: label);
+        final detection = await store.comicDetection(book.id);
+        expect(detection?.isComic, comic, reason: label);
+      }
+
+      await verify(
+        'paged EPUB',
+        LocalBookInput('paged.epub', _pagedComicEpub(25)),
+        comic: true,
+      );
+      await verify(
+        'single-chapter EPUB',
+        LocalBookInput('volume.epub', _singleChapterComicEpub(25)),
+        comic: true,
+      );
+      await verify(
+        'light novel EPUB',
+        LocalBookInput('light.epub', _lightNovelEpub()),
+        comic: false,
+      );
+      await verify(
+        'fixed-layout EPUB',
+        LocalBookInput('fixed.epub', _prePaginatedEpub(pages: 3)),
+        comic: true,
+        prePaginated: true,
+      );
+      await verify(
+        'art book EPUB',
+        LocalBookInput('art.epub', _settingBookEpub()),
+        comic: false,
+      );
+      final txt = '第一章 开始\n${List.filled(25, '[插图]').join('\n')}';
+      await verify(
+        'in-memory TXT',
+        LocalBookInput('comic.txt', utf8.encode(txt)),
+        comic: true,
+      );
+      final customTxt =
+          'CH1 开始\n${List.filled(25, '[插图]').join('\n')}'
+          '\nCH2 结束\n正文段落';
+      await verify(
+        'custom TOC streaming TXT',
+        LocalBookInput('custom.txt', utf8.encode(customTxt)),
+        options: const LocalImportOptions(
+          customToc: true,
+          chapterRule: r'^CH',
+          volumeRule: r'^VOL',
+        ),
+        comic: true,
+      );
+    },
+  );
+
+  test(
+    'cold restart reuses the validated profile and invalidates changed chapters',
+    () async {
+      final root = await Directory.systemTemp.createTemp('comic-restart-');
+      var store = LocalBookStore(root);
+      addTearDown(() async {
+        store.dispose();
+        await root.delete(recursive: true);
+      });
+      final imported = await store.import(
+        LocalBookInput('paged.epub', _pagedComicEpub(25)),
+      );
+      final id = imported.id;
+      final chapter = File('${root.path}/$id/c1.txt');
+      final fixed = DateTime.utc(2024);
+      await chapter.setLastModified(fixed);
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      // Align the stored signature with the fixed timestamp through a rescan.
+      expect((await store.comicProfile(id))!.imagePages, 25);
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      final before = await chapter.stat();
+      final originalBytes = await chapter.readAsBytes();
+      // Replace the body with different text of the same byte length and keep
+      // the same mtime. A content rescan would report no image pages, so the
+      // cached result proves the cold query trusted the cheap signature.
+      await chapter.writeAsBytes(
+        List<int>.filled(originalBytes.length, 0x78),
+        flush: true,
+      );
+      await chapter.setLastModified(fixed);
+      final after = await chapter.stat();
+      expect(after.size, before.size);
+      expect(
+        after.modified.microsecondsSinceEpoch,
+        before.modified.microsecondsSinceEpoch,
+      );
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      final cached = await store.comicProfile(id);
+      expect(cached!.imagePages, 25);
+      expect(cached.totalUnits, 25);
+
+      // A real timestamp change invalidates the signature and rescans.
+      await chapter.setLastModified(fixed.add(const Duration(seconds: 2)));
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      final rescanned = await store.comicProfile(id);
+      expect(rescanned!.imagePages, 24);
+      expect(rescanned.totalUnits, 25);
+      expect(rescanned.bodyChars, originalBytes.length);
+      final record = await _readBookRecord(root, id);
+      final profile = (record['comicProfile'] as Map)['profile'] as Map;
+      expect(profile['imagePages'], 24);
+      expect(profile['totalUnits'], 25);
+    },
+  );
+
+  test(
+    'old books backfill the cache and corrupt or stale records are replaced',
+    () async {
+      final root = await Directory.systemTemp.createTemp('comic-backfill-');
+      var store = LocalBookStore(root);
+      addTearDown(() async {
+        store.dispose();
+        await root.delete(recursive: true);
+      });
+      final imported = await store.import(
+        LocalBookInput('paged.epub', _pagedComicEpub(25)),
+      );
+      final id = imported.id;
+
+      // Simulate an older book without a profile cache: the first complete
+      // lazy scan writes the record and later cold starts reuse it.
+      final record = await _readBookRecord(root, id);
+      record.remove('comicProfile');
+      await _writeBookRecord(root, id, record);
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      final backfilled = await store.comicProfile(id);
+      expect(backfilled!.imagePages, 25);
+      final saved = await _readBookRecord(root, id);
+      final map = saved['comicProfile'] as Map;
+      expect(map['version'], 1);
+      expect((map['profile'] as Map)['imagePages'], 25);
+      expect(saved['novel'], record['novel']);
+      expect(saved['source'], record['source']);
+      expect(saved['chapters'], record['chapters']);
+
+      // Corrupt versions and invalid raw statistics are ignored, then repaired.
+      for (final broken in <Object>[
+        {'version': 99, 'revision': 'bad'},
+        {
+          'version': 1,
+          'revision': 'a' * 64,
+          'chapterCount': 25,
+          'chapterSignature': 'b' * 64,
+          'profile': {'imagePages': -1, 'totalUnits': 2},
+        },
+        'not a map',
+      ]) {
+        final current = await _readBookRecord(root, id);
+        current['comicProfile'] = broken;
+        await _writeBookRecord(root, id, current);
+        store.dispose();
+        store = LocalBookStore(root);
+        await store.load();
+        final profile = await store.comicProfile(id);
+        expect(profile!.imagePages, 25);
+        final repaired = await _readBookRecord(root, id);
+        final cache = repaired['comicProfile'] as Map;
+        expect(cache['version'], 1);
+        expect((cache['profile'] as Map)['imagePages'], 25);
+      }
+
+      // Chapter count/ID changes invalidate the cached chapter signature.
+      final changed = await _readBookRecord(root, id);
+      final chapters = List<dynamic>.from(changed['chapters'] as List)
+        ..removeLast();
+      changed['chapters'] = chapters;
+      await _writeBookRecord(root, id, changed);
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      expect(store.book(id)!.chapters.length, 24);
+      final shrunk = await store.comicProfile(id);
+      expect(shrunk!.imagePages, 24);
+      final refreshed = await _readBookRecord(root, id);
+      final cache = refreshed['comicProfile'] as Map;
+      expect(cache['chapterCount'], 24);
+      expect((cache['profile'] as Map)['imagePages'], 24);
+    },
+  );
+
+  test(
+    'cancelled, failed, damaged and incomplete scans never write the cache',
+    () async {
+      final root = await Directory.systemTemp.createTemp('comic-errors-');
+      var store = LocalBookStore(root);
+      addTearDown(() async {
+        store.dispose();
+        await root.delete(recursive: true);
+      });
+
+      // Cancellation during an old-book scan: no partial record is written.
+      final first = await store.import(
+        LocalBookInput('paged.epub', _pagedComicEpub(25)),
+      );
+      final firstRecord = await _readBookRecord(root, first.id);
+      firstRecord.remove('comicProfile');
+      await _writeBookRecord(root, first.id, firstRecord);
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      var cancelled = false;
+      final stopped = await store.comicDetection(
+        first.id,
+        cancelled: () => cancelled,
+        onChapter: (index, _, _) {
+          if (index == 0) cancelled = true;
+        },
+      );
+      expect(stopped, isNull);
+      expect(
+        (await _readBookRecord(root, first.id)).containsKey('comicProfile'),
+        isFalse,
+      );
+      final completed = await store.comicDetection(first.id);
+      expect(completed?.profile.imagePages, 25);
+      expect(
+        ((await _readBookRecord(root, first.id))['comicProfile']
+            as Map)['profile']['imagePages'],
+        25,
+      );
+
+      // A thrown paragraph callback does not replace the imported cache.
+      final second = await store.import(
+        LocalBookInput('second.epub', _pagedComicEpub(26)),
+      );
+      final stale = await _readBookRecord(root, second.id);
+      stale.remove('comicProfile');
+      await _writeBookRecord(root, second.id, stale);
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      var attempted = false;
+      final secondBefore = await File(
+        '${root.path}/${second.id}/book.json',
+      ).readAsString();
+      await store.comicDetection(
+        second.id,
+        onChapter: (_, _, _) {
+          attempted = true;
+          throw StateError('callback failed');
+        },
+      );
+      expect(attempted, isTrue);
+      expect(
+        await File('${root.path}/${second.id}/book.json').readAsString(),
+        secondBefore,
+      );
+      final secondProfile = await store.comicProfile(second.id);
+      expect(secondProfile!.imagePages, 26);
+
+      // A malformed chapter produces a partial result without overwriting the
+      // record, and the stale record is not trusted on the next query.
+      final third = await store.import(
+        LocalBookInput('third.epub', _pagedComicEpub(27)),
+      );
+      final thirdBefore = await File(
+        '${root.path}/${third.id}/book.json',
+      ).readAsString();
+      final malformed = File('${root.path}/${third.id}/c1.txt');
+      await malformed.writeAsString('\n\n<!--reader-rich-v1:!!!-->');
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      expect((await store.comicProfile(third.id))!.imagePages, 26);
+      expect(
+        await File('${root.path}/${third.id}/book.json').readAsString(),
+        thirdBefore,
+      );
+      expect((await store.comicProfile(third.id))!.imagePages, 26);
+
+      // Incomplete imports never receive a persistent cache even when a scan
+      // can read all present chapter files.
+      final fourth = await store.import(
+        LocalBookInput('fourth.epub', _singleChapterComicEpub(25)),
+      );
+      final fourthRecord = await _readBookRecord(root, fourth.id);
+      fourthRecord.remove('comicProfile');
+      final source = Map<String, dynamic>.from(fourthRecord['source'] as Map)
+        ..['epubImportIssues'] = [
+          {
+            'path': 'image.png',
+            'reason': 'corrupt',
+            'kind': 'image',
+            'chapterIds': <int>[],
+          },
+        ];
+      fourthRecord['source'] = source;
+      await _writeBookRecord(root, fourth.id, fourthRecord);
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      expect((await store.comicProfile(fourth.id))!.imagePages, 25);
+      expect(
+        (await _readBookRecord(root, fourth.id)).containsKey('comicProfile'),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'linked text import caches the profile, reuses it and scans serially',
+    () async {
+      final root = await Directory.systemTemp.createTemp('comic-linked-');
+      final access = _FakeLinkedTextAccess();
+      var store = LocalBookStore(root, textAccess: access);
+      addTearDown(() async {
+        store.dispose();
+        await root.delete(recursive: true);
+      });
+      final textOne =
+          '第一章 开始\n${List.filled(25, '[插图]').join('\n')}'
+          '\n第二章 结束\n正文段落';
+      const textTwo = '第一章 开始\n第二段正文';
+      access.add('ref-one', textOne);
+      access.add('ref-two', textTwo);
+      final first = await store.importLinkedText('one.txt', 'ref-one');
+      final second = await store.importLinkedText('two.txt', 'ref-two');
+      final firstRecord = await _readBookRecord(root, first.id);
+      final cache = firstRecord['comicProfile'] as Map;
+      expect(cache['chapterCount'], 2);
+      expect(cache['version'], 1);
+      expect((cache['profile'] as Map)['imagePages'], 25);
+      expect((cache['profile'] as Map)['missingImages'], 25);
+      expect((cache['profile'] as Map)['totalUnits'], 26);
+      expect((await store.comicDetection(first.id))?.isComic, isTrue);
+      access.reset();
+      store.dispose();
+      store = LocalBookStore(root, textAccess: access);
+      await store.load();
+      final restarted = await store.comicProfile(first.id);
+      expect(restarted!.imagePages, 25);
+      expect(restarted.totalUnits, 26);
+      expect(access.blockCalls, 0);
+
+      // Old linked books scan once and then persist their own cache.
+      final oldRecord = await _readBookRecord(root, first.id);
+      oldRecord.remove('comicProfile');
+      await _writeBookRecord(root, first.id, oldRecord);
+      access.reset();
+      store.dispose();
+      store = LocalBookStore(root, textAccess: access);
+      await store.load();
+      expect((await store.comicProfile(first.id))!.imagePages, 25);
+      expect(access.blockCalls, greaterThan(0));
+      expect(
+        ((await _readBookRecord(root, first.id))['comicProfile']
+            as Map)['profile']['imagePages'],
+        25,
+      );
+      access.reset();
+      store.dispose();
+      store = LocalBookStore(root, textAccess: access);
+      await store.load();
+      expect((await store.comicProfile(first.id))!.imagePages, 25);
+      expect(access.blockCalls, 0);
+
+      // Changing the linked source identity invalidates the cache.
+      final changed = await _readBookRecord(root, first.id);
+      final linked = Map<String, dynamic>.from(
+        (changed['source'] as Map)['linkedText'] as Map,
+      )..['digest'] = 'b' * 64;
+      (changed['source'] as Map)['linkedText'] = linked;
+      await _writeBookRecord(root, first.id, changed);
+      access.reset();
+      store.dispose();
+      store = LocalBookStore(root, textAccess: access);
+      await store.load();
+      expect((await store.comicProfile(first.id))!.imagePages, 25);
+      expect(access.blockCalls, greaterThan(0));
+
+      // Two cold linked scans share one serial slot: blocks never overlap.
+      for (final entry in [first.id, second.id]) {
+        final record = await _readBookRecord(root, entry);
+        record.remove('comicProfile');
+        await _writeBookRecord(root, entry, record);
+      }
+      access
+        ..reset()
+        ..delay = const Duration(milliseconds: 40);
+      store.dispose();
+      store = LocalBookStore(root, textAccess: access);
+      await store.load();
+      final profiles = await Future.wait([
+        store.comicProfile(first.id),
+        store.comicProfile(second.id),
+      ]);
+      expect(profiles[0]!.imagePages, 25);
+      expect(profiles[1]!.imagePages, 0);
+      expect(profiles[1]!.totalUnits, 1);
+      expect(access.maxActive, 1);
+    },
+  );
+
+  test(
+    'near-limit book records skip optional cache writes without failing',
+    () async {
+      final root = await Directory.systemTemp.createTemp('comic-limit-');
+      var store = LocalBookStore(root);
+      addTearDown(() async {
+        store.dispose();
+        await root.delete(recursive: true);
+      });
+      final imported = await store.import(
+        LocalBookInput('paged.epub', _pagedComicEpub(25)),
+      );
+      final id = imported.id;
+      final file = File('${root.path}/$id/book.json');
+      final record = await _readBookRecord(root, id);
+      record.remove('comicProfile');
+      record['padding'] = '';
+      final remaining =
+          4 * 1024 * 1024 - utf8.encode(jsonEncode(record)).length;
+      record['padding'] = 'x' * remaining;
+      final saved = jsonEncode(record);
+      await file.writeAsString(saved);
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      expect(store.book(id), isNotNull);
+      final profile = await store.comicProfile(id);
+      expect(profile!.imagePages, 25);
+      expect(await file.readAsString(), saved);
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      expect((await store.comicProfile(id))!.imagePages, 25);
+    },
+  );
+
+  test(
+    'combined profile reuses volume caches and refreshes a changed volume',
+    () async {
+      final root = await Directory.systemTemp.createTemp('comic-combined-');
+      var store = LocalBookStore(root);
+      addTearDown(() async {
+        store.dispose();
+        await root.delete(recursive: true);
+      });
+      final first = await store.import(
+        LocalBookInput('single.epub', _singleChapterComicEpub(22)),
+      );
+      final second = await store.import(
+        LocalBookInput('paged.epub', _pagedComicEpub(23)),
+      );
+      final series = await store.saveSeries(
+        title: '合订',
+        volumes: [
+          (bookId: first.id, title: '第一卷'),
+          (bookId: second.id, title: '第二卷'),
+        ],
+      );
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      final cached = await store.comicProfile(series.id);
+      expect(cached!.imagePages, 45);
+      expect(cached.totalUnits, 45);
+
+      await File(
+        '${root.path}/${first.id}/c1.txt',
+      ).writeAsString(ReaderRichBody(const ['纯文本']).encode());
+      store.dispose();
+      store = LocalBookStore(root);
+      await store.load();
+      final refreshed = await store.comicProfile(series.id);
+      expect(refreshed!.imagePages, 23);
+      expect(refreshed.totalUnits, 24);
+      expect(refreshed.bodyChars, 3);
+    },
+  );
 }
 
 class _ControlledTextAccess implements LocalTextAccess {
@@ -1283,6 +1900,63 @@ class _ControlledTextAccess implements LocalTextAccess {
     String reference, {
     String encoding = 'auto',
   }) => throw UnimplementedError();
+
+  @override
+  Future<void> release(String reference) async {}
+}
+
+class _FakeLinkedTextAccess implements LocalTextAccess {
+  final Map<String, String> _texts = {};
+  int blockCalls = 0;
+  int _active = 0;
+  int maxActive = 0;
+  Duration delay = Duration.zero;
+
+  void add(String reference, String text) => _texts[reference] = text;
+
+  void reset() {
+    blockCalls = 0;
+    _active = 0;
+    maxActive = 0;
+  }
+
+  @override
+  Future<LocalTextSource> inspect(
+    String reference, {
+    String encoding = 'auto',
+  }) async {
+    final text = _texts[reference];
+    if (text == null) throw const FormatException('missing');
+    final bytes = utf8.encode(text);
+    return LocalTextSource(
+      reference: reference,
+      encoding: 'UTF-8',
+      size: bytes.length,
+      modified: 1,
+      digest: sha256.convert(bytes).toString(),
+    );
+  }
+
+  @override
+  Future<LocalTextBlock> block(LocalTextSource source, int offset) async {
+    final text = _texts[source.reference];
+    if (text == null) throw const FormatException('missing');
+    blockCalls++;
+    _active++;
+    if (_active > maxActive) maxActive = _active;
+    try {
+      if (delay > Duration.zero) await Future<void>.delayed(delay);
+      if (offset != 0) return const (text: '', next: 0);
+      return (text: text, next: source.size);
+    } finally {
+      _active--;
+    }
+  }
+
+  @override
+  Stream<List<int>> bytes(LocalTextSource source) async* {
+    yield utf8.encode(_texts[source.reference]!);
+  }
 
   @override
   Future<void> release(String reference) async {}

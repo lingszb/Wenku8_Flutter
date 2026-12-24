@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import 'app_ui.dart';
@@ -18,10 +19,12 @@ const double _overviewSpacing = 8;
 Future<int?> showComicThumbnailOverview({
   required BuildContext context,
   required ComicPageSequence pages,
+  ValueListenable<ComicPageSequence>? pagesListenable,
   required int initialIndex,
   required Future<Uint8List> Function(String url) loadBytes,
   required Map<int, ComicPageMark> Function() readMarks,
   Listenable? marksRevision,
+  void Function(Future<void> Function())? schedule,
   bool reduceMotion = false,
 }) => showJellySheet<int>(
   context: context,
@@ -30,10 +33,12 @@ Future<int?> showComicThumbnailOverview({
   maxWidth: 720,
   builder: (sheetContext) => ComicThumbnailOverview(
     pages: pages,
+    pagesListenable: pagesListenable,
     initialIndex: initialIndex,
     loadBytes: loadBytes,
     readMarks: readMarks,
     marksRevision: marksRevision,
+    schedule: schedule,
   ),
 );
 
@@ -44,17 +49,21 @@ class ComicThumbnailOverview extends StatefulWidget {
   const ComicThumbnailOverview({
     super.key,
     required this.pages,
+    this.pagesListenable,
     required this.initialIndex,
     required this.loadBytes,
     required this.readMarks,
     this.marksRevision,
+    this.schedule,
   });
 
   final ComicPageSequence pages;
+  final ValueListenable<ComicPageSequence>? pagesListenable;
   final int initialIndex;
   final Future<Uint8List> Function(String url) loadBytes;
   final Map<int, ComicPageMark> Function() readMarks;
   final Listenable? marksRevision;
+  final void Function(Future<void> Function())? schedule;
 
   @override
   State<ComicThumbnailOverview> createState() => _ComicThumbnailOverviewState();
@@ -65,11 +74,13 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
   _ComicOverviewFilter _filter = _ComicOverviewFilter.all;
   bool _positioned = false;
   late Map<int, ComicPageMark> _marks = widget.readMarks();
+  late ComicPageSequence _pages = widget.pagesListenable?.value ?? widget.pages;
 
   @override
   void initState() {
     super.initState();
     widget.marksRevision?.addListener(_marksChanged);
+    widget.pagesListenable?.addListener(_pagesChanged);
   }
 
   @override
@@ -79,12 +90,18 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
       oldWidget.marksRevision?.removeListener(_marksChanged);
       widget.marksRevision?.addListener(_marksChanged);
     }
+    if (oldWidget.pagesListenable != widget.pagesListenable) {
+      oldWidget.pagesListenable?.removeListener(_pagesChanged);
+      widget.pagesListenable?.addListener(_pagesChanged);
+    }
+    _pages = widget.pagesListenable?.value ?? widget.pages;
     if (oldWidget.pages != widget.pages) _marks = widget.readMarks();
   }
 
   @override
   void dispose() {
     widget.marksRevision?.removeListener(_marksChanged);
+    widget.pagesListenable?.removeListener(_pagesChanged);
     _controller.dispose();
     super.dispose();
   }
@@ -94,13 +111,22 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
     setState(() => _marks = widget.readMarks());
   }
 
+  void _pagesChanged() {
+    if (!mounted) return;
+    final pages = widget.pagesListenable?.value ?? widget.pages;
+    setState(() {
+      _pages = pages;
+      _marks = widget.readMarks();
+    });
+  }
+
   static int columnsForWidth(double width) {
     final usable = width.isFinite ? width - 24 : 336.0;
     return (usable / _overviewMinTileWidth).floor().clamp(3, 6);
   }
 
   List<int> _markedIndices() {
-    final count = widget.pages.length;
+    final count = _pages.length;
     return [
       for (final index in _marks.keys)
         if (index >= 0 && index < count) index,
@@ -113,7 +139,7 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
     if (_positioned) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _positioned || !_controller.hasClients) return;
-      final count = widget.pages.length;
+      final count = _pages.length;
       if (count == 0) return;
       _positioned = true;
       final index = widget.initialIndex.clamp(0, count - 1);
@@ -145,17 +171,6 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const SizedBox(height: 10),
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: scheme.onSurfaceVariant.withValues(alpha: .4),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 6, 8, 4),
               child: Row(
@@ -203,7 +218,7 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
                   _OverviewFilterChip(
                     key: const ValueKey('comic-overview-filter-all'),
                     label: '全部',
-                    count: widget.pages.length,
+                    count: _pages.length,
                     selected: _filter == _ComicOverviewFilter.all,
                     onTap: () =>
                         setState(() => _filter = _ComicOverviewFilter.all),
@@ -245,9 +260,9 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
           crossAxisSpacing: _overviewSpacing,
           mainAxisExtent: _overviewTileExtent,
         ),
-        itemCount: widget.pages.length,
+        itemCount: _pages.length,
         itemBuilder: (context, index) {
-          final page = widget.pages[index]!;
+          final page = _pages[index]!;
           return _OverviewTile(
             key: ValueKey('comic-overview-page-$index'),
             page: page,
@@ -255,6 +270,7 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
             current: index == widget.initialIndex,
             mark: _marks[index],
             loadBytes: widget.loadBytes,
+            schedule: widget.schedule,
             onTap: () => _select(index),
           );
         },
@@ -321,7 +337,7 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
           itemCount: marked.length,
           itemBuilder: (context, slot) {
             final index = marked[slot];
-            final page = widget.pages[index]!;
+            final page = _pages[index]!;
             return _OverviewTile(
               key: ValueKey('comic-overview-marked-$index'),
               page: page,
@@ -329,6 +345,7 @@ class _ComicThumbnailOverviewState extends State<ComicThumbnailOverview> {
               current: index == widget.initialIndex,
               mark: _marks[index],
               loadBytes: widget.loadBytes,
+              schedule: widget.schedule,
               emphasizeMark: true,
               onTap: () => _select(index),
             );
@@ -348,6 +365,7 @@ class _OverviewTile extends StatelessWidget {
     required this.mark,
     required this.loadBytes,
     required this.onTap,
+    this.schedule,
     this.emphasizeMark = false,
   });
 
@@ -357,6 +375,7 @@ class _OverviewTile extends StatelessWidget {
   final ComicPageMark? mark;
   final Future<Uint8List> Function(String url) loadBytes;
   final VoidCallback onTap;
+  final void Function(Future<void> Function())? schedule;
   final bool emphasizeMark;
 
   @override
@@ -405,6 +424,7 @@ class _OverviewTile extends StatelessWidget {
                             url: page.url,
                             cacheWidth: 240,
                             loadBytes: loadBytes,
+                            schedule: schedule,
                             foreground: scheme.onSurfaceVariant,
                             placeholderColor: placeholder,
                           ),

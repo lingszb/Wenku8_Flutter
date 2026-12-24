@@ -3,10 +3,12 @@ import 'dart:typed_data';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import 'comic_reader_pages.dart';
 import 'comic_reader_preferences.dart';
 import 'library_state.dart' show ReaderBookmark;
+import 'local_epub_media.dart' show localEpubImageHeaderDimensions;
 
 /// Loads encoded bytes for one comic page. Throwing (or returning null) is
 /// reported as a page failure.
@@ -118,11 +120,24 @@ Future<Uint8List> loadComicThumbnailBytes({
 /// Compact thumbnail image that reuses the reader's byte loader. Decoding is
 /// bounded by [cacheWidth] and failures collapse to a small placeholder.
 class ComicThumbnailImage extends StatefulWidget {
+  // Weak byte identity prevents reuse across book revisions and leaves pixel
+  // ownership and eviction entirely to Flutter's image cache.
+  static final _shown = Expando<({ResizeImageKey key, int width})>();
+
+  static ResizeImage? readyPreview(Uint8List bytes) {
+    final entry = _shown[bytes];
+    if (entry == null) return null;
+    final status = PaintingBinding.instance.imageCache.statusForKey(entry.key);
+    if (status.pending || !(status.live || status.keepAlive)) return null;
+    return ResizeImage(MemoryImage(bytes), width: entry.width);
+  }
+
   const ComicThumbnailImage({
     super.key,
     required this.url,
     required this.cacheWidth,
     required this.loadBytes,
+    this.schedule,
     this.foreground = Colors.white70,
     this.placeholderColor = const Color(0x29FFFFFF),
   });
@@ -130,6 +145,7 @@ class ComicThumbnailImage extends StatefulWidget {
   final String url;
   final int cacheWidth;
   final Future<Uint8List> Function(String url) loadBytes;
+  final void Function(Future<void> Function())? schedule;
   final Color foreground;
   final Color placeholderColor;
 
@@ -139,13 +155,14 @@ class ComicThumbnailImage extends StatefulWidget {
 
 class _ComicThumbnailImageState extends State<ComicThumbnailImage> {
   Uint8List? _bytes;
+  int? _heightLimitedWidth;
   bool _failed = false;
   int _generation = 0;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_load());
+    _request();
   }
 
   @override
@@ -153,7 +170,7 @@ class _ComicThumbnailImageState extends State<ComicThumbnailImage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.url != widget.url ||
         oldWidget.loadBytes != widget.loadBytes) {
-      unawaited(_load());
+      _request();
     }
   }
 
@@ -163,13 +180,45 @@ class _ComicThumbnailImageState extends State<ComicThumbnailImage> {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  void _request() {
     final generation = ++_generation;
     _bytes = null;
     _failed = false;
+    final schedule = widget.schedule;
+    if (schedule == null) {
+      unawaited(_load(generation));
+    } else {
+      schedule(() => _load(generation));
+    }
+  }
+
+  int get _decodeWidth =>
+      (_heightLimitedWidth ?? widget.cacheWidth).clamp(1, widget.cacheWidth);
+
+  Future<void> _load(int generation) async {
+    if (!mounted || generation != _generation) return;
     try {
       final bytes = await widget.loadBytes(widget.url);
       if (!mounted || generation != _generation) return;
+      final size = localEpubImageHeaderDimensions(bytes);
+      // A width-only decode of a long strip can still allocate thousands of rows.
+      _heightLimitedWidth = size == null
+          ? null
+          : (768 * size.width ~/ size.height).clamp(1, size.width);
+      if (widget.schedule != null) {
+        // Await the actual decode, not just the compressed file read.
+        var failed = false;
+        await precacheImage(
+          ResizeImage(MemoryImage(bytes), width: _decodeWidth),
+          context,
+          onError: (_, _) => failed = true,
+        );
+        if (!mounted || generation != _generation) return;
+        if (failed) {
+          setState(() => _failed = true);
+          return;
+        }
+      }
       setState(() => _bytes = bytes);
     } catch (_) {
       if (!mounted || generation != _generation) return;
@@ -193,6 +242,11 @@ class _ComicThumbnailImageState extends State<ComicThumbnailImage> {
     if (_failed) return _placeholder();
     final bytes = _bytes;
     if (bytes == null) {
+      // Keep queued strip cells static while the main page is loading. Each
+      // cell already has a page number and an accessible navigation label.
+      if (widget.schedule != null) {
+        return ColoredBox(color: widget.placeholderColor);
+      }
       return ColoredBox(
         color: widget.placeholderColor,
         child: Center(
@@ -207,12 +261,21 @@ class _ComicThumbnailImageState extends State<ComicThumbnailImage> {
         ),
       );
     }
-    return Image.memory(
-      bytes,
+    final width = _decodeWidth;
+    final provider = ResizeImage(MemoryImage(bytes), width: width);
+    return Image(
+      image: provider,
+      frameBuilder: (context, child, frame, synchronous) {
+        if (frame == 0) {
+          provider.obtainKey(ImageConfiguration.empty).then((key) {
+            ComicThumbnailImage._shown[bytes] = (key: key, width: width);
+          });
+        }
+        return child;
+      },
       fit: BoxFit.cover,
       width: double.infinity,
       height: double.infinity,
-      cacheWidth: widget.cacheWidth,
       gaplessPlayback: true,
       excludeFromSemantics: true,
       errorBuilder: (context, error, stack) => _placeholder(),
@@ -230,6 +293,7 @@ class ComicThumbnailStrip extends StatefulWidget {
     required this.mode,
     required this.loadBytes,
     required this.onSelect,
+    this.schedule,
     this.marks = const {},
   });
 
@@ -238,6 +302,7 @@ class ComicThumbnailStrip extends StatefulWidget {
   final ComicReadingMode mode;
   final Future<Uint8List> Function(String url) loadBytes;
   final ValueChanged<int> onSelect;
+  final void Function(Future<void> Function())? schedule;
   final Map<int, ComicPageMark> marks;
 
   static const double height = 74;
@@ -295,7 +360,10 @@ class ComicThumbnailStripState extends State<ComicThumbnailStrip> {
     );
     if ((position.pixels - target).abs() < 0.5) return;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    if (reduceMotion || !position.hasContentDimensions) {
+    // Animating across a long gap would load every intermediate viewport.
+    if (reduceMotion ||
+        !position.hasContentDimensions ||
+        (position.pixels - target).abs() > position.viewportDimension) {
       position.jumpTo(target);
     } else {
       position.animateTo(
@@ -319,6 +387,7 @@ class ComicThumbnailStripState extends State<ComicThumbnailStrip> {
         height: ComicThumbnailStrip.height,
         child: ListView.builder(
           key: const ValueKey('comic-thumbnail-list'),
+          scrollCacheExtent: const ScrollCacheExtent.pixels(0),
           controller: _controller,
           scrollDirection: Axis.horizontal,
           reverse: _rtl,
@@ -368,6 +437,7 @@ class ComicThumbnailStripState extends State<ComicThumbnailStrip> {
                                 key: ValueKey('comic-thumb-image-$index'),
                                 url: page.url,
                                 cacheWidth: 160,
+                                schedule: widget.schedule,
                                 loadBytes: widget.loadBytes,
                                 foreground: foreground,
                                 placeholderColor: placeholder,

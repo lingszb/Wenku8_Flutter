@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -141,6 +142,7 @@ ImportedBook _parseIdentifiedBook(
   required bool autoTitles,
   required bool inlineEpubImages,
   bool preserveRichText = true,
+  ComicProfileBuilder? comicBuilder,
 }) {
   final name = input.name.replaceAll('\\', '/').split('/').last;
   if (name.toLowerCase().endsWith('.epub')) {
@@ -151,6 +153,7 @@ ImportedBook _parseIdentifiedBook(
       autoTitles: autoTitles,
       mergeUnlistedIllustrations: inlineEpubImages,
       preserveRichText: preserveRichText,
+      comicBuilder: comicBuilder,
     );
   }
   if (!name.toLowerCase().endsWith('.txt')) {
@@ -198,6 +201,7 @@ ImportedBook _parseIdentifiedBook(
         ),
       );
       bodies.add(chunk.join('\n\n'));
+      comicBuilder?.addParagraphs(chunk);
     }
     buffer.clear();
   }
@@ -521,6 +525,7 @@ ImportedBook _epub(
   Map<String, String> imageNames = const {},
   bool coverOnly = false,
   bool normalizeMarkup = true,
+  ComicProfileBuilder? comicBuilder,
 }) {
   final zip = archive ?? boundedZip(input.bytes, maxSize: 1024 * 1024 * 1024);
   final files = {
@@ -1174,6 +1179,9 @@ ImportedBook _epub(
             : chapters.length + 1;
         recordImages(index, output);
       }
+      // The parsed paragraphs are already in memory while the import reads
+      // the archive; accumulate the comic profile without a second disk pass.
+      comicBuilder?.addParagraphs(output);
       final count = output.length;
       output.clear();
       formats.clear();
@@ -1725,11 +1733,18 @@ class _ImportJob {
 }
 
 class _ImportedFile {
-  const _ImportedFile(this.id, this.digest, [this.novel, this.source]);
+  const _ImportedFile(
+    this.id,
+    this.digest, [
+    this.novel,
+    this.source,
+    this.comicProfile,
+  ]);
   final int id;
   final String digest;
   final Novel? novel;
   final Map<String, dynamic>? source;
+  final Map<String, Object?>? comicProfile;
 }
 
 /// Originals and image indices stay on disk. Only the chapter directory comes
@@ -1783,6 +1798,7 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
   try {
     final media = <String, String>{};
     final imageDimensions = <String, LocalBookImageDimensions>{};
+    final comicBuilder = ComicProfileBuilder();
     late ImportedBook parsed;
     if (isEpub) {
       buffer = document?.open();
@@ -1868,6 +1884,7 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
           }
         },
         recordImages: recordImages,
+        comicBuilder: comicBuilder,
         saveBody: (index, body) {
           flushChapter();
           chapterId = index;
@@ -1924,6 +1941,7 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
         (index, body) =>
             writeCompressedLocalText(File('${staging.path}/c$index.txt'), body),
         options: options,
+        onChapter: (_, paragraphs) => comicBuilder.addParagraphs(paragraphs),
       );
       if (textFile.path.startsWith('${staging.path}/')) await textFile.delete();
       parsed = ImportedBook(
@@ -1944,14 +1962,15 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
     } else {
       // The original has already been validated and hashed above. A bridge
       // providing decoded text needs no second full-file byte allocation.
-      final input = job.input ??
-          LocalBookInput(job.name, Uint8List(0), text: job.text!);
+      final input =
+          job.input ?? LocalBookInput(job.name, Uint8List(0), text: job.text!);
       parsed = _parseIdentifiedBook(
         input,
         id,
         digest,
         autoTitles: options.autoTitles,
         inlineEpubImages: options.inlineEpubImages,
+        comicBuilder: comicBuilder,
       );
     }
     final text = job.input?.text ?? job.text;
@@ -2063,7 +2082,22 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
         '${staging.path}/media.json',
       ).writeAsString(index, flush: true);
     }
-    final metadata = jsonEncode({
+    Map<String, Object?>? comicRecord;
+    if (parsed.damagedChapters.isEmpty && parsed.damagedResources.isEmpty) {
+      final signature = await _folderComicChapterSignature(
+        staging.path,
+        parsed.novel.chapters,
+      );
+      if (signature != null) {
+        comicRecord = _StoredComicProfile(
+          revision: _comicSourceRevision(source),
+          chapterCount: parsed.novel.chapters.length,
+          chapterSignature: signature,
+          profile: comicBuilder.build(),
+        ).toJson();
+      }
+    }
+    Map<String, Object?> recordMap() => {
       'version': 1,
       'novel': parsed.novel.toSnapshot(),
       'source': source,
@@ -2076,7 +2110,14 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
             'volumeTitle': c.volumeTitle,
           },
       ],
-    });
+      'comicProfile': ?comicRecord,
+    };
+    var metadata = jsonEncode(recordMap());
+    if (utf8.encode(metadata).length > _maxBookRecordBytes &&
+        comicRecord != null) {
+      comicRecord = null;
+      metadata = jsonEncode(recordMap());
+    }
     if (utf8.encode(metadata).length > _maxBookRecordBytes) {
       throw const FormatException('书籍目录过大，请拆分原书后导入');
     }
@@ -2084,7 +2125,7 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
       '${staging.path}/book.json',
     ).writeAsString(metadata, flush: true);
     await staging.rename('${job.root}/$id');
-    return _ImportedFile(id, digest, parsed.novel, source);
+    return _ImportedFile(id, digest, parsed.novel, source, comicRecord);
   } on ArchiveException {
     throw const FormatException('EPUB 压缩文件损坏，请重新下载原书');
   } finally {
@@ -2209,6 +2250,7 @@ class _LocalLibrarySnapshot {
     this.coverError,
     this.epubLayouts = const {},
     this.epubLayoutError,
+    this.comicProfiles = const {},
   });
   final Map<int, Novel> books;
   final Map<int, Map<String, dynamic>> sources;
@@ -2219,6 +2261,7 @@ class _LocalLibrarySnapshot {
   final String? coverError;
   final Map<int, bool> epubLayouts;
   final String? epubLayoutError;
+  final Map<int, _StoredComicProfile> comicProfiles;
 }
 
 // Metadata can contain thousands of chapters per book. Read, decode and build
@@ -2229,6 +2272,7 @@ Future<_LocalLibrarySnapshot> _loadLocalLibrary(String path) async {
   await directory.create(recursive: true);
   final books = <int, Novel>{};
   final sources = <int, Map<String, dynamic>>{};
+  final comicProfiles = <int, _StoredComicProfile>{};
   await for (final entity in directory.list()) {
     if (entity is! Directory) continue;
     final id = int.tryParse(
@@ -2259,6 +2303,9 @@ Future<_LocalLibrarySnapshot> _loadLocalLibrary(String path) async {
       final source = Map<String, dynamic>.from(map['source']);
       books[id] = novel.withChapters(chapters);
       sources[id] = source;
+      if (_decodeStoredComicProfile(map['comicProfile']) case final profile?) {
+        comicProfiles[id] = profile;
+      }
     } catch (_) {
       /* An interrupted staged import is never shown as a book. */
     }
@@ -2327,6 +2374,7 @@ Future<_LocalLibrarySnapshot> _loadLocalLibrary(String path) async {
     coverError: coverError,
     epubLayouts: epubLayouts,
     epubLayoutError: epubLayoutError,
+    comicProfiles: comicProfiles,
   );
 }
 
@@ -2479,6 +2527,9 @@ class LocalBookStore extends ChangeNotifier
   final Map<int, LocalTextIndex> _linkedIndices = {};
   final Map<int, Novel> _books = {};
   final Map<int, ComicProfile> _comicProfiles = {};
+  final Map<int, _StoredComicProfile> _storedComicProfiles = {};
+  final _comicLocalGate = _ComicScanGate(4);
+  final _comicSerialGate = _ComicScanGate(1);
   final Map<int, Map<String, dynamic>> _sources = {};
   final Map<int, bool> _epubLayouts = {};
   String? _epubLayoutError;
@@ -3017,6 +3068,9 @@ class LocalBookStore extends ChangeNotifier
       ..clear()
       ..addAll(loaded.sources);
     _comicProfiles.clear();
+    _storedComicProfiles
+      ..clear()
+      ..addAll(loaded.comicProfiles);
     _metadataBackfills.clear();
     LocalBookMedia.root = directory;
     LocalBookMedia.importWarnings = this;
@@ -3122,43 +3176,44 @@ class LocalBookStore extends ChangeNotifier
       Future<_ImportedFile> readOriginal(
         LocalDocumentInput? selectedInput, {
         bool freshOriginal = false,
-      }) => compute(
-        _importOriginal,
-        _ImportJob(
-          root: directory.path,
-          name: name,
-          input: input,
-          path: path,
-          text: text,
-          decodedPath: decodedPath,
-          options: options.effective,
-          optionsById: optionsById,
-          epubLayouts: _epubLayouts,
-          preserveDirectory: requireMatchingOptions,
-          linkedOriginal: selectedOriginal,
-          document: selectedInput,
-          freshOriginal: freshOriginal,
-          recoverDamagedEpub: recoverDamagedEpub,
-          known: {
-            for (final e in _sources.entries)
-              e.key: e.value['digest'] as String,
-            for (final id in _series.keys) id: 'reserved-series',
-          },
-        ),
-        debugLabel: 'local-book-import',
-      ).then((imported) {
-        // The worker returns no novel only for a verified digest match.
-        // Check that single record while still holding the serialized write,
-        // before renewing any grant or accepting the existing book.
-        if (imported.novel == null &&
-            !recoverDamagedEpub &&
-            isIncompleteBook(imported.id)) {
-          throw const FormatException(
-            '书库中仅保存了这本书的可读部分，不能作为完整原书同步或恢复；请重新获取完整原件',
-          );
-        }
-        return imported;
-      });
+      }) =>
+          compute(
+            _importOriginal,
+            _ImportJob(
+              root: directory.path,
+              name: name,
+              input: input,
+              path: path,
+              text: text,
+              decodedPath: decodedPath,
+              options: options.effective,
+              optionsById: optionsById,
+              epubLayouts: _epubLayouts,
+              preserveDirectory: requireMatchingOptions,
+              linkedOriginal: selectedOriginal,
+              document: selectedInput,
+              freshOriginal: freshOriginal,
+              recoverDamagedEpub: recoverDamagedEpub,
+              known: {
+                for (final e in _sources.entries)
+                  e.key: e.value['digest'] as String,
+                for (final id in _series.keys) id: 'reserved-series',
+              },
+            ),
+            debugLabel: 'local-book-import',
+          ).then((imported) {
+            // The worker returns no novel only for a verified digest match.
+            // Check that single record while still holding the serialized write,
+            // before renewing any grant or accepting the existing book.
+            if (imported.novel == null &&
+                !recoverDamagedEpub &&
+                isIncompleteBook(imported.id)) {
+              throw const FormatException(
+                '书库中仅保存了这本书的可读部分，不能作为完整原书同步或恢复；请重新获取完整原件',
+              );
+            }
+            return imported;
+          });
       final _ImportedFile imported;
       if (linkedOriginalReference != null) {
         imported = await (documentAccess as LocalDocumentImportAccess)
@@ -3188,6 +3243,12 @@ class LocalBookStore extends ChangeNotifier
         _books[imported.id] = imported.novel!;
         _sources[imported.id] = imported.source!;
         _comicProfiles.remove(imported.id);
+        if (_decodeStoredComicProfile(imported.comicProfile)
+            case final stored?) {
+          _storedComicProfiles[imported.id] = stored;
+        } else {
+          _storedComicProfiles.remove(imported.id);
+        }
         await _refreshSeries(originals: {imported.id});
         if (!_disposed) notifyListeners();
       } else if (renewOriginalReference &&
@@ -3916,6 +3977,7 @@ class LocalBookStore extends ChangeNotifier
         _sources.remove(value);
         _linkedIndices.remove(value);
         _comicProfiles.remove(value);
+        _storedComicProfiles.remove(value);
         if (reference != null) await _releaseUnusedTextReference(reference);
         _coveredBooks.remove(value);
         LocalBookMedia.evict(value);

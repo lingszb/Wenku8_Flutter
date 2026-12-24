@@ -6,6 +6,7 @@ import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wenku8_flutter/archive_wave.dart';
 import 'package:wenku8_flutter/catalog.dart';
 import 'package:wenku8_flutter/comic_detection.dart';
 import 'package:wenku8_flutter/comic_ui.dart';
@@ -349,92 +350,91 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('detail page shows comic badge, basis and three-state mode', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(360, 800);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    SharedPreferences.setMockInitialValues({});
-    final state = LibraryState(await SharedPreferences.getInstance());
-    addTearDown(state.dispose);
-    final organization = state.organization;
-    final output = Directory('.tmp/verification')..createSync(recursive: true);
-    final root = output.createTempSync('comic-detail-');
-    final store = LocalBookStore(root);
-    late Novel imported;
-    await tester.runAsync(() async {
-      imported = await store.import(LocalBookInput('comic.epub', _comicEpub()));
-      await store.comicProfile(imported.id);
-    });
-    addTearDown(() {
-      store.dispose();
-      if (root.existsSync()) root.deleteSync(recursive: true);
-    });
-    final id = imported.id;
-    expect(store.book(id)!.genre, '本地导入');
-    final cacheRoot = Directory('${root.path}-cache');
-    final repository = OfflineNovelRepository(
-      cache: OfflineCacheStore(cacheRoot),
-      local: store,
-    );
-    addTearDown(() {
-      repository.dispose();
-      if (cacheRoot.existsSync()) cacheRoot.deleteSync(recursive: true);
-    });
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: DetailPage(
-          novel: store.book(id)!,
-          state: state,
-          repository: repository,
-        ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 900));
-    await tester.pump();
-
-    final badge = find.byKey(const ValueKey('detail-comic-badge'));
-    final mode = find.byKey(const ValueKey('detail-comic-mode'));
-    expect(mode, findsOneWidget);
-    expect(badge, findsOneWidget);
-    expect(find.text('漫画 · 自动'), findsOneWidget);
-    expect(find.text('纯图 100% · 3 页 · 0 字/图'), findsOneWidget);
-    expect(find.text('已识别为漫画：固定版式'), findsOneWidget);
-
-    Future<void> choose(ComicModeOverride value) async {
-      await tester.tap(mode);
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.byKey(ValueKey('comic-mode-ComicModeOverride.${value.name}')),
+  testWidgets(
+    'detail page combines mode button with icon and image and text counts',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+      final state = LibraryState(await SharedPreferences.getInstance());
+      addTearDown(state.dispose);
+      final organization = state.organization;
+      final output = Directory('.tmp/verification')
+        ..createSync(recursive: true);
+      final root = output.createTempSync('comic-detail-');
+      final store = LocalBookStore(root);
+      late Novel imported;
+      await tester.runAsync(() async {
+        imported = await store.import(
+          LocalBookInput('comic.epub', _comicEpub()),
+        );
+        await store.comicProfile(imported.id);
+      });
+      addTearDown(() {
+        store.dispose();
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+      final id = imported.id;
+      expect(store.book(id)!.genre, '本地导入');
+      final cacheRoot = Directory('${root.path}-cache');
+      final repository = OfflineNovelRepository(
+        cache: OfflineCacheStore(cacheRoot),
+        local: store,
       );
-      await tester.pumpAndSettle();
-    }
+      addTearDown(() {
+        repository.dispose();
+        if (cacheRoot.existsSync()) cacheRoot.deleteSync(recursive: true);
+      });
 
-    await choose(ComicModeOverride.novel);
-    expect(organization.comicModeOverride(id), ComicModeOverride.novel);
-    expect(find.byKey(const ValueKey('detail-comic-badge')), findsNothing);
-    expect(find.text('内容模式 · 小说'), findsOneWidget);
-    expect(store.book(id)!.genre, '本地导入');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DetailPage(
+            novel: store.book(id)!,
+            state: state,
+            repository: repository,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 900));
+      await tester.pump();
 
-    await choose(ComicModeOverride.comic);
-    expect(organization.comicModeOverride(id), ComicModeOverride.comic);
-    expect(find.byKey(const ValueKey('detail-comic-badge')), findsOneWidget);
-    expect(find.text('漫画 · 手动'), findsOneWidget);
-    expect(find.text('内容模式 · 漫画'), findsOneWidget);
+      final badge = find.byKey(const ValueKey('detail-comic-badge'));
+      expect(badge, findsOneWidget);
+      expect(find.text('漫画'), findsOneWidget);
+      expect(find.text('3 张图  ·  0 字'), findsOneWidget);
+      expect(find.byKey(const ValueKey('detail-comic-mode')), findsNothing);
+      expect(find.byKey(const ValueKey('detail-comic-summary')), findsNothing);
+      expect(organization.comicModeOverride(id), ComicModeOverride.auto);
 
-    await choose(ComicModeOverride.auto);
-    expect(organization.comicModeOverride(id), ComicModeOverride.auto);
-    expect(find.text('漫画 · 自动'), findsOneWidget);
-    expect(find.text('内容模式 · 自动识别'), findsOneWidget);
-    expect(store.book(id)!.genre, '本地导入');
-    expect(store.book(id)!.tags, isEmpty);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox());
-  });
+      Future<void> choose(ComicModeOverride value) async {
+        await tester.tap(badge);
+        await tester.pumpAndSettle();
+        expect(find.text('自动识别'), findsNothing);
+        await tester.tap(
+          find.byKey(ValueKey('comic-mode-ComicModeOverride.${value.name}')),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await choose(ComicModeOverride.novel);
+      expect(organization.comicModeOverride(id), ComicModeOverride.novel);
+      expect(badge, findsOneWidget);
+      expect(find.text('小说'), findsOneWidget);
+      expect(store.book(id)!.genre, '本地导入');
+
+      await choose(ComicModeOverride.comic);
+      expect(organization.comicModeOverride(id), ComicModeOverride.comic);
+      expect(find.byKey(const ValueKey('detail-comic-badge')), findsOneWidget);
+      expect(find.text('漫画'), findsOneWidget);
+      expect(store.book(id)!.genre, '本地导入');
+      expect(store.book(id)!.tags, isEmpty);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   test(
     'ComicProfileCache caches, dedupes and invalidates changed books',
@@ -544,6 +544,32 @@ void main() {
       ),
       findsNothing,
     );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ArchiveFileCarousel(
+            books: store.books.take(2).toList(),
+            repeatFill: false,
+            reduceMotion: true,
+            onOpen: (_, _) {},
+            badgeBuilder: (book) => ComicLibraryBadge(
+              bookId: book.id,
+              organization: organization,
+              cache: cache,
+              shelf: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final badges = tester
+        .widgetList<ComicModeBadge>(find.byType(ComicModeBadge))
+        .toList();
+    expect(badges.map((badge) => badge.comic).toSet(), {true, false});
+    expect(badges.every((badge) => badge.iconOnly), isTrue);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('local library filters by comic mode and reacts to overrides', (

@@ -7,148 +7,71 @@ import 'app_interactions.dart';
 import 'app_ui.dart';
 import 'catalog.dart';
 import 'comic_detection.dart';
-import 'glass_choices.dart';
 import 'local_books.dart';
 import 'local_library_preferences.dart';
 import 'reader_tools.dart' show ReaderValueSlider;
 
 export 'comic_detection.dart' show ComicModeOverride;
 
-/// Comic/comic-detection settings. Pure helper widgets live here so the
-/// detail page, settings page and library can share the same labels.
-String comicModeSourceLabel(ComicModeOverride override) => switch (override) {
-  ComicModeOverride.comic => '手动指定',
-  ComicModeOverride.novel => '手动指定',
-  ComicModeOverride.auto => '自动识别',
-};
+ArchiveSymbol _symbol(bool comic) =>
+    comic ? ArchiveSymbol.comic : ArchiveSymbol.novel;
+String _label(bool comic) => comic ? '漫画' : '小说';
 
 String comicThresholdsSummary(ComicDetectionThresholds thresholds) =>
     '纯图占比 ≥ ${(thresholds.minImageRatio * 100).round()}% · '
     '图片页 ≥ ${thresholds.minImagePages} · '
     '每图文字 ≤ ${thresholds.maxCharsPerImage} 字';
 
-/// Compact, independent comic badge. It is never rendered from `book.genre`
-/// or user tags: it only reflects the resolved comic mode and its source.
 class ComicModeBadge extends StatelessWidget {
-  const ComicModeBadge({
-    super.key,
-    required this.mode,
-    this.onTap,
-    this.semanticLabel,
-    this.showSource = false,
-  });
+  const ComicModeBadge({super.key, required this.comic, this.iconOnly = false});
 
-  final ComicModeOverride mode;
-  final VoidCallback? onTap;
-  final String? semanticLabel;
-
-  /// Shows the short source (自动 / 手动) next to 漫画 for the detail page.
-  final bool showSource;
+  final bool comic;
+  final bool iconOnly;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final foreground = scheme.primary;
-    final badge = MergeSemantics(
-      child: Semantics(
-        label: semanticLabel ?? '漫画 · ${comicModeSourceLabel(mode)}',
-        button: onTap != null,
-        excludeSemantics: true,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: foreground.withValues(alpha: .12),
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(
-              color: foreground.withValues(alpha: .35),
-              width: .7,
-            ),
+    return Semantics(
+      label: _label(comic),
+      excludeSemantics: true,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(5),
+        ),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: iconOnly ? 3 : 5,
+            vertical: 2,
           ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ArchiveIcon.symbol(
-                  ArchiveSymbol.image,
-                  size: 12,
-                  color: foreground,
-                  animate: false,
-                ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ArchiveIcon.symbol(
+                _symbol(comic),
+                size: iconOnly ? 16 : 13,
+                animate: false,
+                color: scheme.onSurface,
+              ),
+              if (!iconOnly) ...[
                 const SizedBox(width: 3),
                 AppText(
-                  showSource
-                      ? '漫画 · ${mode == ComicModeOverride.comic ? '手动' : '自动'}'
-                      : '漫画',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  _label(comic),
                   style: TextStyle(
-                    fontSize: showSource ? 11 : 10,
+                    color: scheme.onSurface,
+                    fontSize: 10,
                     height: 1.25,
                     fontWeight: FontWeight.w700,
-                    color: foreground,
                   ),
                 ),
               ],
-            ),
+            ],
           ),
         ),
       ),
     );
-    if (onTap == null) return badge;
-    return JellyTapSurface(onTap: onTap, child: badge);
   }
 }
-
-/// Three-state content mode selector shown from the detail page. It calls
-/// [LocalLibraryPreferences.setComicModeOverride] and never touches genre.
-Future<ComicModeOverride?> showComicModeSheet({
-  required BuildContext context,
-  required LocalLibraryPreferences organization,
-  required int bookId,
-  required bool reduceMotion,
-}) => showJellySheet<ComicModeOverride>(
-  context: context,
-  reduceMotion: reduceMotion,
-  heightFactor: .62,
-  builder: (sheet) => AnimatedBuilder(
-    animation: organization,
-    builder: (sheetContext, _) {
-      final current = organization.comicModeOverride(bookId);
-      return SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const ArchiveSection(title: '内容模式', code: 'BOOK / CONTENT MODE'),
-            GlassChoiceGroup<ComicModeOverride>(
-              name: 'comic-mode',
-              label: '本书内容模式',
-              value: current,
-              options: const {
-                ComicModeOverride.auto: '自动识别',
-                ComicModeOverride.comic: '漫画',
-                ComicModeOverride.novel: '小说',
-              },
-              onChanged: (value) => Navigator.pop(sheetContext, value),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: AppText(
-                '自动识别会按当前阈值判断；手动指定只影响这本书。内容模式不会改写本书的分类或标签。',
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.6,
-                  color: Theme.of(sheetContext).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    },
-  ),
-);
 
 /// Small lazy cache for `LocalBookStore.comicProfile` queries. The first
 /// reader starts a background lookup; every other caller that asks for the
@@ -160,7 +83,10 @@ class ComicProfileCache extends ChangeNotifier {
   }
 
   final LocalBookStore books;
-  final Map<int, Future<ComicProfile?>> _requests = {};
+  // A single shelf frame can mount many spines. Leave I/O capacity for the
+  // page the user opens rather than scanning all visible books concurrently.
+  final _queued = <int>{};
+  int _running = 0;
   final Map<int, ComicProfile?> _profiles = {};
   final Map<int, Novel?> _bookRefs = {};
   bool _disposed = false;
@@ -169,11 +95,11 @@ class ComicProfileCache extends ChangeNotifier {
     // Book objects are replaced on edits, merges and removals; drop matching
     // cached or pending profiles so the next reader rescans them. Unchanged
     // books keep their cached profile, so scrolling never repeats I/O.
-    final ids = {..._requests.keys, ..._profiles.keys, ..._bookRefs.keys};
+    final ids = _bookRefs.keys.toList();
     for (final id in ids) {
       final now = books.book(id);
       if (now == null || !identical(_bookRefs[id], now)) {
-        _requests.remove(id);
+        _queued.remove(id);
         _profiles.remove(id);
         _bookRefs.remove(id);
       }
@@ -184,26 +110,38 @@ class ComicProfileCache extends ChangeNotifier {
   /// starts (or reuses) a background lookup and returns null for now.
   ComicProfile? peek(int id) {
     if (_profiles.containsKey(id)) return _profiles[id];
-    final pending = _requests[id];
-    if (pending != null) return null;
+    if (_disposed || _bookRefs.containsKey(id)) return null;
     _bookRefs[id] = books.book(id);
-    final request = _load(id);
-    _requests[id] = request;
-    unawaited(request.then((profile) => _complete(id, request, profile)));
+    _queued.add(id);
+    _drain();
     return null;
   }
 
-  Future<ComicProfile?> _load(int id) async {
-    try {
-      return await books.comicProfile(id);
-    } catch (_) {
-      return null;
+  void _drain() {
+    while (!_disposed && _running < 2 && _queued.isNotEmpty) {
+      final id = _queued.first;
+      _queued.remove(id);
+      _running++;
+      unawaited(_load(id, _bookRefs[id]));
     }
   }
 
-  void _complete(int id, Future<ComicProfile?> request, ComicProfile? profile) {
-    if (_disposed || !identical(_requests[id], request)) return;
-    _requests.remove(id);
+  Future<void> _load(int id, Novel? book) async {
+    bool obsolete() =>
+        _disposed ||
+        !_bookRefs.containsKey(id) ||
+        !identical(_bookRefs[id], book);
+    ComicProfile? profile;
+    try {
+      profile = await books.comicProfile(id, cancelled: obsolete);
+    } catch (_) {
+      // An unavailable book stays unclassified, never labeled as a novel.
+      profile = null;
+    } finally {
+      _running--;
+      _drain();
+    }
+    if (obsolete()) return;
     _profiles[id] = profile;
     notifyListeners();
   }
@@ -212,24 +150,13 @@ class ComicProfileCache extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     books.removeListener(_booksChanged);
-    _requests.clear();
+    _queued.clear();
+    _bookRefs.clear();
     super.dispose();
   }
 }
 
-String _averageCharsLabel(ComicProfile profile) {
-  if (profile.imagePages <= 0) return '—';
-  final value = profile.averageCharsPerImage;
-  if (!value.isFinite) return '—';
-  return value == value.roundToDouble()
-      ? '${value.round()}'
-      : value.toStringAsFixed(1);
-}
-
-/// Detail page block for local books and merged local volumes. It shows the
-/// three-state content mode entry, an independent comic badge when the book
-/// resolves to comic, and the lazily loaded auto-detection basis. Detection is
-/// read-only and never rewrites `book.genre`, tags or other metadata.
+/// Resolve the initial mode lazily. Only explicit choices are persisted.
 class DetailComicSection extends StatefulWidget {
   const DetailComicSection({
     super.key,
@@ -366,21 +293,59 @@ class _DetailComicSectionState extends State<DetailComicSection> {
     super.dispose();
   }
 
-  Future<void> _chooseMode() async {
-    final selected = await showComicModeSheet(
+  Future<void> _chooseMode(bool? current) async {
+    final id = widget.bookId;
+    final organization = widget.organization;
+    final selected = await showJellySheet<ComicModeOverride>(
       context: context,
-      organization: widget.organization,
-      bookId: widget.bookId,
       reduceMotion: widget.reduceMotion,
+      builder: (sheet) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final option in [
+                ComicModeOverride.comic,
+                ComicModeOverride.novel,
+              ])
+                Builder(
+                  builder: (context) {
+                    final comic = option == ComicModeOverride.comic;
+                    return ListTile(
+                      key: ValueKey('comic-mode-$option'),
+                      leading: ArchiveIcon.symbol(
+                        _symbol(comic),
+                        animate: !widget.reduceMotion,
+                      ),
+                      title: AppText(_label(comic)),
+                      selected: current == comic,
+                      trailing: current == comic
+                          ? const ArchiveIcon(CupertinoIcons.check_mark)
+                          : null,
+                      onTap: () => Navigator.of(sheet).pop(option),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
     );
-    if (selected == null || !mounted) return;
+    if (!mounted ||
+        id != widget.bookId ||
+        organization != widget.organization ||
+        selected == null) {
+      return;
+    }
     try {
       await widget.organization.setComicModeOverride(widget.bookId, selected);
     } catch (e) {
       if (mounted) {
         showNovelFeedback(
           context,
-          e is FormatException ? e.message : '内容模式保存失败，请重试',
+          e is FormatException ? e.message : '读法保存失败，请重试',
         );
       }
     }
@@ -392,65 +357,48 @@ class _DetailComicSectionState extends State<DetailComicSection> {
     final override = organization.comicModeOverride(widget.bookId);
     final detection = _detection;
     final profile = detection?.profile;
-    // Manual overrides show immediately; automatic comics show the badge as
-    // soon as the lazy detection resolves.
-    final effectiveComic =
-        override == ComicModeOverride.comic ||
-        (override == ComicModeOverride.auto && detection?.isComic == true);
-    final modeLabel = switch (override) {
-      ComicModeOverride.auto => '自动识别',
-      ComicModeOverride.comic => '漫画',
-      ComicModeOverride.novel => '小说',
-    };
+    final comic = override == ComicModeOverride.auto
+        ? detection?.isComic
+        : override == ComicModeOverride.comic;
     final muted = Theme.of(context).colorScheme.onSurfaceVariant;
     return Column(
       key: const ValueKey('detail-comic-section'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            if (effectiveComic)
-              ComicModeBadge(
-                key: const ValueKey('detail-comic-badge'),
-                mode: override,
-                showSource: true,
-                onTap: _chooseMode,
+        GlassTextButton(
+          key: const ValueKey('detail-comic-badge'),
+          compact: true,
+          onPressed: () => _chooseMode(comic),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (comic != null) ...[
+                ArchiveIcon.symbol(
+                  _symbol(comic),
+                  trigger: override,
+                  animate: !widget.reduceMotion,
+                  size: 19,
+                ),
+                const SizedBox(width: 6),
+              ],
+              AppText(
+                comic == null ? '选择读法' : _label(comic),
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            GlassTextButton(
-              key: const ValueKey('detail-comic-mode'),
-              compact: true,
-              onPressed: _chooseMode,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  AppText(
-                    '内容模式 · $modeLabel',
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                  const SizedBox(width: 4),
-                  const ArchiveIcon(CupertinoIcons.chevron_right, size: 11),
-                ],
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        if (detection != null && profile != null) ...[
-          AppText(
-            '纯图 ${(profile.imageRatio * 100).round()}% · '
-            '${profile.imagePages} 页 · '
-            '${_averageCharsLabel(profile)} 字/图',
-            key: const ValueKey('detail-comic-basis'),
-            style: TextStyle(fontSize: 12, height: 1.5, color: muted),
+              const SizedBox(width: 6),
+              const ArchiveIcon(CupertinoIcons.chevron_down, size: 12),
+            ],
           ),
-          const SizedBox(height: 2),
+        ),
+        const SizedBox(height: 6),
+        if (profile != null) ...[
           AppText(
-            detection.summary,
-            key: const ValueKey('detail-comic-summary'),
-            style: TextStyle(fontSize: 12, height: 1.5, color: muted),
+            '${profile.imageCount} 张图  ·  ${profile.bodyChars} 字',
+            key: const ValueKey('detail-comic-basis'),
+            style: TextStyle(fontSize: 13, height: 1.5, color: muted),
           ),
         ] else if (_loading)
           AppText(
@@ -460,7 +408,7 @@ class _DetailComicSectionState extends State<DetailComicSection> {
           )
         else
           AppText(
-            '暂未读取到识别依据',
+            '暂未读取到内容统计',
             key: const ValueKey('detail-comic-unavailable'),
             style: TextStyle(fontSize: 12, height: 1.5, color: muted),
           ),
@@ -797,27 +745,23 @@ class ComicLibraryBadge extends StatelessWidget {
     required this.organization,
     required this.cache,
     this.listen = true,
+    this.shelf = false,
   });
 
   final int bookId;
   final LocalLibraryPreferences organization;
   final ComicProfileCache? cache;
   final bool listen;
+  final bool shelf;
 
   Widget _badge() {
-    final override = organization.comicModeOverride(bookId);
-    if (override == ComicModeOverride.novel) return const SizedBox.shrink();
-    if (override == ComicModeOverride.comic) {
-      return ComicModeBadge(mode: override);
-    }
-    final profile = cache?.peek(bookId);
-    if (profile == null) return const SizedBox.shrink();
-    final resolved = resolveComicMode(
-      detection: detectComic(profile, thresholds: organization.comicThresholds),
+    final comic = comicLibraryResolved(
+      bookId,
+      organization: organization,
+      cache: cache,
     );
-    return resolved
-        ? const ComicModeBadge(mode: ComicModeOverride.auto)
-        : const SizedBox.shrink();
+    if (comic == null || (!shelf && !comic)) return const SizedBox.shrink();
+    return ComicModeBadge(comic: comic, iconOnly: shelf);
   }
 
   @override

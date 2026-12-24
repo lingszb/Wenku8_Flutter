@@ -7,6 +7,23 @@ import 'package:flutter/material.dart';
 
 import 'comic_reader_preferences.dart';
 
+// Limit decoded RGBA storage per page to roughly 32 MiB. Keep two physical
+// screen widths for zoom, accounting for the visible fraction of a spread.
+int? comicDecodeWidth(
+  Size size,
+  double physicalWidth, {
+  double fraction = 1,
+  bool detail = true,
+}) {
+  if (size.width <= 0 || size.height <= 0 || physicalWidth <= 0) return null;
+  final pixelLimit = math.sqrt(8 * 1024 * 1024 * size.width / size.height);
+  final target = math.max(
+    1,
+    math.min(pixelLimit, (detail ? 2 : 1) * physicalWidth / fraction).floor(),
+  );
+  return target < size.width ? target : null;
+}
+
 /// Minimum aspect ratio (width / height) for a page to be treated as a
 /// two-page wide spread. Slightly wide rectangles are not split.
 const double comicWideSpreadAspectThreshold = 1.15;

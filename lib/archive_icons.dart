@@ -41,6 +41,8 @@ enum ArchiveSymbol {
   typography('字体', '阅读'),
   sliders('阅读设置', '阅读'),
   image('插图', '阅读'),
+  comic('漫画', '阅读'),
+  novel('小说', '阅读'),
   volumeIllustrations('分卷插图', '阅读'),
   brightness('亮度', '阅读'),
   moon('夜间阅读', '阅读'),

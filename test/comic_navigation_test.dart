@@ -17,6 +17,7 @@ import 'package:wenku8_flutter/offline_cache.dart';
 import 'package:wenku8_flutter/offline_repository.dart';
 import 'package:wenku8_flutter/pages.dart';
 import 'package:wenku8_flutter/reader_illustrations.dart';
+import 'package:wenku8_flutter/reader_tools.dart' show ReaderValueSlider;
 
 final _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
@@ -57,6 +58,39 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('ComicThumbnailStrip', () {
+    testWidgets(
+      'preview needs displayed pixels for the same source bytes and expires on eviction',
+      (tester) async {
+        final bytes = Uint8List.fromList(_png);
+        final provider = ResizeImage(MemoryImage(bytes), width: 1);
+        await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+        await tester.runAsync(
+          () => precacheImage(provider, tester.element(find.byType(Scaffold))),
+        );
+        await tester.pump();
+        expect(ComicThumbnailImage.readyPreview(bytes), isNull);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ComicThumbnailImage(
+              url: _localUrl(1),
+              cacheWidth: 160,
+              loadBytes: (_) async => bytes,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(ComicThumbnailImage.readyPreview(bytes), equals(provider));
+        expect(
+          ComicThumbnailImage.readyPreview(Uint8List.fromList(bytes)),
+          isNull,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        final key = await provider.obtainKey(ImageConfiguration.empty);
+        PaintingBinding.instance.imageCache.evict(key);
+        expect(ComicThumbnailImage.readyPreview(bytes), isNull);
+      },
+    );
+
     Future<void> pumpStrip(
       WidgetTester tester, {
       required ComicPageSequence pages,
@@ -334,6 +368,43 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('open-overview')));
       await tester.pumpAndSettle();
     }
+
+    testWidgets('overview shows one centered sheet handle above its title', (
+      tester,
+    ) async {
+      await pumpOverview(
+        tester,
+        pages: _comicSequence(176),
+        size: const Size(371, 685),
+      );
+      final title = tester.getRect(find.text('全卷总览'));
+      final sheet = tester.getRect(
+        find.byKey(const ValueKey('comic-overview')),
+      );
+      final handles = find.byWidgetPredicate((widget) {
+        if (widget is! Container || widget.decoration is! BoxDecoration) {
+          return false;
+        }
+        final bounds = widget.constraints;
+        return bounds != null &&
+            bounds.isTight &&
+            bounds.maxWidth >= 24 &&
+            bounds.maxWidth <= 48 &&
+            bounds.maxHeight >= 2 &&
+            bounds.maxHeight <= 5;
+      });
+      final aboveTitle = tester
+          .elementList(handles)
+          .map((element) => tester.getRect(find.byWidget(element.widget)))
+          .where(
+            (rect) =>
+                (rect.center.dx - sheet.center.dx).abs() < 1 &&
+                rect.bottom <= title.top &&
+                rect.top >= sheet.top - 8,
+          );
+      expect(aboveTitle, hasLength(1));
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('grid shows page numbers, highlight and mark label badges', (
       tester,
@@ -744,6 +815,43 @@ void main() {
   });
 
   group('ComicReaderView strip, overview and mark wiring', () {
+    testWidgets(
+      'slider commits immediately and supersedes all pending drag previews',
+      (tester) async {
+        final selected = <int>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ComicReaderView(
+              title: '测试漫画',
+              pages: _comicSequence(176),
+              initialIndex: 0,
+              preferences: const ComicReaderPreferences(),
+              onPreferencesChanged: (_) {},
+              onPageChanged: selected.add,
+              loader: (_) async => _png,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(400, 300));
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+        final slider = tester.widget<ReaderValueSlider>(
+          find.byType(ReaderValueSlider),
+        );
+        for (var i = 1; i <= 100; i++) {
+          slider.onPreview!(i.toDouble());
+        }
+        expect(selected, isEmpty);
+        slider.onCommitted!(152);
+        expect(selected, [152]);
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
+        expect(selected, [152]);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
     testWidgets('overview button in chrome jumps to picked page', (
       tester,
     ) async {
@@ -953,6 +1061,387 @@ void main() {
         find.byKey(ValueKey('comic-thumb-${state.currentIndex}')),
       );
       expect(rect.center.dx, closeTo(180, 4));
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('ComicReaderView incremental chapters', () {
+    ComicReaderPage page(int chapterIndex, int chapterId, int paragraph) =>
+        ComicReaderPage(
+          url: _localUrl(chapterId * 100 + paragraph),
+          chapterIndex: chapterIndex,
+          chapterId: chapterId,
+          paragraph: paragraph,
+        );
+
+    Future<void> revealChrome(WidgetTester tester) async {
+      await tester.tapAt(const Offset(195, 422));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    Future<void> settleSheet(WidgetTester tester) async {
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+    }
+
+    testWidgets(
+      'chapter sheet selects a far pending chapter, shows a loading hint and jumps when it arrives',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final reported = <int>[];
+        final requested = <int>[];
+        var pages = ComicPageSequence([page(0, 700, 0), page(0, 700, 1)]);
+        var chapters = const [
+          ComicChapterInfo(
+            index: 0,
+            id: 700,
+            title: '第一话',
+            status: ComicChapterStatus.loaded,
+            pageCount: 2,
+          ),
+          ComicChapterInfo(
+            index: 1,
+            id: 701,
+            title: '第二话',
+            status: ComicChapterStatus.pending,
+          ),
+          ComicChapterInfo(
+            index: 2,
+            id: 702,
+            title: '第三话',
+            status: ComicChapterStatus.failed,
+          ),
+        ];
+        var backgroundLoading = true;
+        late StateSetter update;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                update = setState;
+                return ComicReaderView(
+                  title: '增量章节',
+                  pages: pages,
+                  initialIndex: 0,
+                  preferences: const ComicReaderPreferences(
+                    mode: ComicReadingMode.ltr,
+                  ),
+                  onPreferencesChanged: (_) {},
+                  onPageChanged: reported.add,
+                  onExit: () {},
+                  chapters: chapters,
+                  backgroundLoading: backgroundLoading,
+                  onRequestChapter: (index) {
+                    requested.add(index);
+                    update(() {
+                      chapters = [
+                        for (final chapter in chapters)
+                          chapter.index == index
+                              ? ComicChapterInfo(
+                                  index: chapter.index,
+                                  id: chapter.id,
+                                  title: chapter.title,
+                                  status: ComicChapterStatus.loading,
+                                )
+                              : chapter,
+                      ];
+                    });
+                  },
+                  loader: (_) async => _png,
+                  cache: ReaderIllustrationCache(),
+                  prefetchRadius: 0,
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          find.byKey(const ValueKey('comic-loading-hint')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('已知 2 页'), findsOneWidget);
+        final state = tester.state<ComicReaderState>(
+          find.byType(ComicReaderView),
+        );
+        expect(state.currentIndex, 0);
+
+        // Chrome exposes the chapter list with real per-chapter states.
+        await revealChrome(tester);
+        expect(
+          find.byKey(const ValueKey('comic-chapters-button')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const ValueKey('comic-chapters-button')));
+        await settleSheet(tester);
+        expect(
+          find.byKey(const ValueKey('comic-chapters-sheet')),
+          findsOneWidget,
+        );
+        expect(find.text('2 页'), findsOneWidget);
+        expect(find.text('未加载'), findsOneWidget);
+        expect(find.text('读取失败 · 重试'), findsOneWidget);
+
+        // Selecting a far pending chapter requests priority and shows it.
+        await tester.tap(find.byKey(const ValueKey('comic-chapter-1')));
+        await settleSheet(tester);
+        expect(requested, [1]);
+        expect(
+          find.byKey(const ValueKey('comic-loading-hint')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('正在加载「第二话」'), findsOneWidget);
+        // The real known page count has not changed yet.
+        expect(
+          find.byKey(const ValueKey('comic-page-indicator')),
+          findsOneWidget,
+        );
+        expect(find.text('1 / 2'), findsOneWidget);
+
+        // Chapter 1 finishes with real pages: the pending selection jumps
+        // there and the known page count updates.
+        update(() {
+          pages = ComicPageSequence([
+            page(0, 700, 0),
+            page(0, 700, 1),
+            page(1, 701, 0),
+            page(1, 701, 1),
+          ]);
+          chapters = [
+            chapters[0],
+            const ComicChapterInfo(
+              index: 1,
+              id: 701,
+              title: '第二话',
+              status: ComicChapterStatus.loaded,
+              pageCount: 2,
+            ),
+            chapters[2],
+          ];
+          backgroundLoading = false;
+        });
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(state.currentIndex, 2);
+        expect(reported.last, 2);
+        expect(find.text('3 / 4'), findsOneWidget);
+        expect(find.byKey(const ValueKey('comic-loading-hint')), findsNothing);
+
+        // Selecting a failed chapter retries it through the same callback.
+        if (find
+            .byKey(const ValueKey('comic-chapters-button'))
+            .evaluate()
+            .isEmpty) {
+          await revealChrome(tester);
+        }
+        await tester.tap(find.byKey(const ValueKey('comic-chapters-button')));
+        await settleSheet(tester);
+        await tester.tap(find.byKey(const ValueKey('comic-chapter-2')));
+        await settleSheet(tester);
+        expect(requested, [1, 2]);
+        expect(find.textContaining('正在加载「第三话」'), findsOneWidget);
+        // An empty chapter reports feedback instead of inventing pages.
+        update(() {
+          chapters = [
+            chapters[0],
+            chapters[1],
+            const ComicChapterInfo(
+              index: 2,
+              id: 702,
+              title: '第三话',
+              status: ComicChapterStatus.loaded,
+              pageCount: 0,
+            ),
+          ];
+          backgroundLoading = false;
+        });
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(find.text('该章节没有可显示的页面'), findsOneWidget);
+        expect(state.currentIndex, 2);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'seeking to the known edges or turning past them prioritizes adjacent pending chapters',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final requested = <int>[];
+        final pages = ComicPageSequence([page(1, 701, 0), page(1, 701, 1)]);
+        const chapters = [
+          ComicChapterInfo(
+            index: 0,
+            id: 700,
+            title: '前章',
+            status: ComicChapterStatus.pending,
+          ),
+          ComicChapterInfo(
+            index: 1,
+            id: 701,
+            title: '当前',
+            status: ComicChapterStatus.loaded,
+            pageCount: 2,
+          ),
+          ComicChapterInfo(
+            index: 2,
+            id: 702,
+            title: '后章',
+            status: ComicChapterStatus.pending,
+          ),
+        ];
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ComicReaderView(
+              title: '边界优先',
+              pages: pages,
+              initialIndex: 0,
+              preferences: const ComicReaderPreferences(
+                mode: ComicReadingMode.ltr,
+              ),
+              onPreferencesChanged: (_) {},
+              onPageChanged: (_) {},
+              onExit: () {},
+              chapters: chapters,
+              backgroundLoading: true,
+              onRequestChapter: requested.add,
+              loader: (_) async => _png,
+              cache: ReaderIllustrationCache(),
+              prefetchRadius: 0,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        await revealChrome(tester);
+        final slider = tester.widget<ReaderValueSlider>(
+          find.byType(ReaderValueSlider),
+        );
+        // The range includes pending chapters, even with only two known pages.
+        expect(slider.max, 2);
+        expect(slider.value, 1);
+        slider.onPreview!(0);
+        slider.onCommitted!(0);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(requested, [0]);
+        slider.onPreview!(2);
+        slider.onCommitted!(2);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(requested, [0, 2]);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'turning past the last known page requests the next chapter without leaving the current page',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final requested = <int>[];
+        final reported = <int>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ComicReaderView(
+              title: '边界翻页',
+              pages: ComicPageSequence([page(0, 700, 0)]),
+              initialIndex: 0,
+              preferences: const ComicReaderPreferences(
+                mode: ComicReadingMode.ltr,
+              ),
+              onPreferencesChanged: (_) {},
+              onPageChanged: reported.add,
+              onExit: () {},
+              chapters: const [
+                ComicChapterInfo(
+                  index: 0,
+                  id: 700,
+                  title: '第一话',
+                  status: ComicChapterStatus.loaded,
+                  pageCount: 1,
+                ),
+                ComicChapterInfo(
+                  index: 1,
+                  id: 701,
+                  title: '第二话',
+                  status: ComicChapterStatus.pending,
+                ),
+              ],
+              backgroundLoading: true,
+              onRequestChapter: requested.add,
+              loader: (_) async => _png,
+              cache: ReaderIllustrationCache(),
+              prefetchRadius: 0,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tapAt(const Offset(325, 422)); // LTR right = next
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(requested, [1]);
+        expect(reported, isEmpty);
+        final state = tester.state<ComicReaderState>(
+          find.byType(ComicReaderView),
+        );
+        expect(state.currentIndex, 0);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets('live overview follows an incremental page snapshot', (
+      tester,
+    ) async {
+      final notifier = ValueNotifier<ComicPageSequence>(
+        ComicPageSequence([page(0, 700, 0), page(0, 700, 1)]),
+      );
+      addTearDown(notifier.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ComicThumbnailOverview(
+              pages: notifier.value,
+              pagesListenable: notifier,
+              initialIndex: 0,
+              loadBytes: (_) async => _png,
+              readMarks: () => const {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        find.byKey(const ValueKey('comic-overview-page-1')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('comic-overview-page-2')), findsNothing);
+      notifier.value = ComicPageSequence([
+        page(0, 700, 0),
+        page(0, 700, 1),
+        page(1, 701, 0),
+        page(1, 701, 1),
+        page(1, 701, 2),
+      ]);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        find.byKey(const ValueKey('comic-overview-page-2')),
+        findsOneWidget,
+      );
+      expect(find.text('全部'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('comic-overview-page-4')),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     });
   });

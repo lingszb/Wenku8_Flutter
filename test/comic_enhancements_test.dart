@@ -67,6 +67,26 @@ Future<Uint8List> _solidPng(int width, int height, int r, int g, int b) async {
 }
 
 void main() {
+  test(
+    'page decode scales by screen and split, caps area and never upscales',
+    () {
+      expect(comicDecodeWidth(const Size(640, 800), 1080), isNull);
+      expect(comicDecodeWidth(const Size(4000, 2000), 800), 1600);
+      expect(comicDecodeWidth(const Size(4000, 2000), 800, detail: false), 800);
+      expect(
+        comicDecodeWidth(
+          const Size(4000, 2000),
+          800,
+          fraction: .5,
+          detail: false,
+        ),
+        1600,
+      );
+      expect(comicDecodeWidth(const Size(4000, 2000), 800, fraction: .5), 3200);
+      final width = comicDecodeWidth(const Size(4000, 16000), 1440)!;
+      expect(width * width * 4, lessThanOrEqualTo(8 * 1024 * 1024));
+    },
+  );
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('ComicReaderPreferences enhancements', () {
@@ -586,6 +606,35 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
     }
 
+    testWidgets(
+      'ordinary page uses viewport resolution and zoom requests detail',
+      (tester) async {
+        var reads = 0;
+        await pumpView(
+          tester,
+          pages: sequence(1),
+          loader: (_) async {
+            reads++;
+            return narrowPng;
+          },
+          sizeResolver: (_) => const Size(2400, 3600),
+        );
+        final image = find.byKey(ValueKey('comic-image-${_localUrl(0)}'));
+        int? width() =>
+            (tester.widget<Image>(image).image as ResizeImage).width;
+        expect(width(), 390);
+        final center = tester.getCenter(
+          find.byKey(const ValueKey('comic-zoom-0')),
+        );
+        await tester.tapAt(center);
+        await tester.pump(const Duration(milliseconds: 60));
+        await tester.tapAt(center);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(width(), 780);
+        expect(reads, 1);
+      },
+    );
+
     testWidgets('settings sheet exposes spread, crop and loupe options', (
       tester,
     ) async {
@@ -854,5 +903,255 @@ void main() {
       expect(find.byKey(const ValueKey('comic-loupe')), findsNothing);
       expect(tester.takeException(), isNull);
     });
+  });
+
+  group('incremental page insertion (silent remap)', () {
+    ComicReaderPage page(int chapterIndex, int chapterId, int paragraph) =>
+        ComicReaderPage(
+          url: _localUrl(chapterId * 100 + paragraph),
+          chapterIndex: chapterIndex,
+          chapterId: chapterId,
+          paragraph: paragraph,
+        );
+
+    ComicPageSequence basePages() => ComicPageSequence([
+      page(1, 401, 0),
+      page(1, 401, 1),
+      page(2, 402, 0),
+      page(2, 402, 1),
+    ]);
+
+    ComicPageSequence insertedPages() => ComicPageSequence([
+      page(0, 400, 0),
+      page(0, 400, 1),
+      page(0, 400, 2),
+      ...basePages().pages,
+    ]);
+
+    Future<void> doubleTap(WidgetTester tester, Offset center) async {
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 120));
+    }
+
+    testWidgets(
+      'paged: inserting a chapter before keeps the current coordinate and zoom, and both turn directions still work',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final reported = <int>[];
+        var pages = basePages();
+        late StateSetter update;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                update = setState;
+                return ComicReaderView(
+                  title: '增量测试',
+                  pages: pages,
+                  initialIndex: 2,
+                  preferences: const ComicReaderPreferences(
+                    mode: ComicReadingMode.ltr,
+                  ),
+                  onPreferencesChanged: (_) {},
+                  onPageChanged: reported.add,
+                  onExit: () {},
+                  loader: (_) async => _png,
+                  cache: ReaderIllustrationCache(),
+                  prefetchRadius: 0,
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final state = tester.state<ComicReaderState>(
+          find.byType(ComicReaderView),
+        );
+        expect(state.currentIndex, 2);
+        expect(pages[2]!.chapterId, 402);
+        await doubleTap(tester, const Offset(195, 422));
+        expect(state.isZoomed, isTrue);
+        expect(state.currentScale, closeTo(2, .01));
+
+        update(() => pages = insertedPages());
+        await tester.pump();
+        await tester.pumpAndSettle();
+        expect(reported, isEmpty, reason: 'remap is silent');
+        expect(state.currentIndex, 5);
+        expect(pages[state.currentIndex]!.chapterId, 402);
+        expect(pages[state.currentIndex]!.paragraph, 0);
+        expect(state.isZoomed, isTrue, reason: 'zoom survives insertion');
+        expect(state.currentScale, closeTo(2, .01));
+        final view = tester.widget<ComicReaderView>(
+          find.byType(ComicReaderView),
+        );
+        expect(view.pages[5]!.chapterId, 402);
+        expect(
+          find.byKey(ValueKey('comic-image-${_localUrl(40200)}')),
+          findsOneWidget,
+        );
+        // Unzoom then turn both ways on the new global numbering.
+        await doubleTap(tester, const Offset(195, 422));
+        expect(state.isZoomed, isFalse);
+        await tester.tapAt(const Offset(325, 422)); // LTR right = next
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+        expect(state.currentIndex, 6);
+        expect(reported.last, 6);
+        await tester.tapAt(const Offset(65, 422)); // LTR left = previous
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+        expect(state.currentIndex, 5);
+        expect(reported.last, 5);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'split spread keeps the same page half after an earlier and later chapter insert',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final sizes = <String, Size>{page(1, 401, 0).url: const Size(200, 100)};
+        var pages = ComicPageSequence([page(1, 401, 0), page(1, 401, 1)]);
+        late StateSetter update;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                update = setState;
+                return ComicReaderView(
+                  title: '分屏测试',
+                  pages: pages,
+                  initialIndex: 0,
+                  preferences: const ComicReaderPreferences(
+                    spreadMode: ComicSpreadMode.splitRtl,
+                  ),
+                  onPreferencesChanged: (_) {},
+                  onPageChanged: (_) {},
+                  onExit: () {},
+                  loader: (_) async => _png,
+                  sizeResolver: (url) => sizes[url],
+                  cache: ReaderIllustrationCache(),
+                  prefetchRadius: 0,
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final state = tester.state<ComicReaderState>(
+          find.byType(ComicReaderView),
+        );
+        expect(state.currentIndex, 0);
+        expect(state.currentSlot.half, ComicSpreadHalf.right);
+        expect(
+          find.byKey(const ValueKey('comic-zoom-0-right')),
+          findsOneWidget,
+        );
+
+        update(
+          () => pages = ComicPageSequence([
+            page(0, 400, 0),
+            page(0, 400, 1),
+            ...pages.pages,
+          ]),
+        );
+        await tester.pump();
+        await tester.pumpAndSettle();
+        expect(state.currentIndex, 2);
+        expect(state.currentSlot.half, ComicSpreadHalf.right);
+        expect(
+          find.byKey(const ValueKey('comic-zoom-2-right')),
+          findsOneWidget,
+        );
+        final pager = tester.widget<PageView>(
+          find.byKey(const ValueKey('comic-pager')),
+        );
+        expect(pager.childrenDelegate.estimatedChildCount, 5);
+
+        // Turning once moves to the left half of the same original page.
+        await tester.tapAt(const Offset(65, 422));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(state.currentIndex, 2);
+        expect(state.currentSlot.half, ComicSpreadHalf.left);
+        expect(find.byKey(const ValueKey('comic-zoom-2-left')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'vertical scroll keeps the visible page and zoom when earlier pages are inserted',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final reported = <int>[];
+        var pages = basePages();
+        late StateSetter update;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                update = setState;
+                return ComicReaderView(
+                  title: '滚动测试',
+                  pages: pages,
+                  initialIndex: 2,
+                  preferences: const ComicReaderPreferences(
+                    mode: ComicReadingMode.verticalScroll,
+                  ),
+                  onPreferencesChanged: (_) {},
+                  onPageChanged: reported.add,
+                  onExit: () {},
+                  loader: (_) async => _png,
+                  cache: ReaderIllustrationCache(),
+                  prefetchRadius: 0,
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final state = tester.state<ComicReaderState>(
+          find.byType(ComicReaderView),
+        );
+        expect(state.currentIndex, 2);
+        // Scroll slightly so the current page is settled in the scroll view.
+        await tester.drag(find.byType(CustomScrollView), const Offset(0, -200));
+        await tester.pumpAndSettle();
+        final before = state.currentIndex;
+        final beforePage = pages[before]!;
+        await doubleTap(tester, const Offset(195, 422));
+        expect(state.isZoomed, isTrue);
+
+        update(() => pages = insertedPages());
+        await tester.pump();
+        await tester.pumpAndSettle();
+        expect(state.currentIndex, before + 3);
+        expect(pages[state.currentIndex]!.chapterId, beforePage.chapterId);
+        expect(pages[state.currentIndex]!.paragraph, beforePage.paragraph);
+        expect(state.isZoomed, isTrue);
+        expect(state.currentScale, closeTo(2, .01));
+        expect(reported, isEmpty);
+        final rect = tester.getRect(
+          find.byKey(ValueKey('comic-zoom-${state.currentIndex}')),
+        );
+        expect(rect.contains(const Offset(195, 422)), isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
