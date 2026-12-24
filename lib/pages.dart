@@ -42,6 +42,9 @@ import 'book_source_badge.dart';
 import 'book_search.dart';
 import 'blocked_tags_controls.dart';
 import 'catalog.dart';
+import 'comic_reader_view.dart';
+import 'comic_thumbnail_strip.dart';
+import 'comic_ui.dart';
 import 'glass_dock.dart';
 import 'home_navigation.dart';
 import 'glass_choices.dart';
@@ -1359,6 +1362,7 @@ class NovelRow extends StatelessWidget {
     this.seriesLabel,
     this.progress,
     this.progressValue,
+    this.comicBadge,
   });
   final Novel novel;
   final VoidCallback onTap;
@@ -1366,6 +1370,9 @@ class NovelRow extends StatelessWidget {
   final Object? coverHeroTag;
   final String? sourceLabel, seriesLabel, progress;
   final double? progressValue;
+
+  /// Independent content-mode badge; never derived from the genre/tag line.
+  final Widget? comicBadge;
 
   @override
   Widget build(BuildContext context) => JellyTapSurface(
@@ -1425,6 +1432,10 @@ class NovelRow extends StatelessWidget {
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
+                if (comicBadge != null) ...[
+                  const SizedBox(height: 5),
+                  Align(alignment: Alignment.centerLeft, child: comicBadge!),
+                ],
                 if (seriesLabel != null) ...[
                   const SizedBox(height: 4),
                   AppText(
@@ -1549,6 +1560,15 @@ class _ShelfPageState extends State<ShelfPage>
   late final AnimationController _modeTransition;
   final _gridViewport = ValueNotifier<BookGridViewport?>(null);
   late bool _lastCacheOnly;
+  ComicProfileCache? _shelfProfiles;
+
+  void _bindShelfProfiles() {
+    final store = _offline?.local;
+    if (identical(store, _shelfProfiles?.books)) return;
+    _shelfProfiles?.dispose();
+    _shelfProfiles = store == null ? null : ComicProfileCache(store);
+  }
+
   final _cacheAvailability = ValueNotifier(0);
   Set<int> _availableIds = const {};
   bool _cacheLoaded = false, _cacheFailed = false;
@@ -1586,6 +1606,7 @@ class _ShelfPageState extends State<ShelfPage>
   @override
   void initState() {
     super.initState();
+    _bindShelfProfiles();
     _bookIndex = {for (final book in widget.books) book.id: book};
     _changes.addListener(_invalidateProjection);
     _modeTransition = AnimationController(
@@ -1606,6 +1627,7 @@ class _ShelfPageState extends State<ShelfPage>
   @override
   void didUpdateWidget(ShelfPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _bindShelfProfiles();
     _bookIndex = {for (final book in widget.books) book.id: book};
     _invalidateProjection();
   }
@@ -1670,6 +1692,7 @@ class _ShelfPageState extends State<ShelfPage>
 
   @override
   void dispose() {
+    _shelfProfiles?.dispose();
     _changes.removeListener(_invalidateProjection);
     widget.navigation?.removeListener(_modeChanged);
     state.navigationChanges.removeListener(_modeChanged);
@@ -1769,6 +1792,14 @@ class _ShelfPageState extends State<ShelfPage>
       reduceMotion: state.reduceMotion,
       animateEntrance: true,
       repeatFill: state.shelfPreferences.shouldRepeatFill,
+      badgeBuilder: (book) => isLocalBook(book.id) && _shelfProfiles != null
+          ? ComicLibraryBadge(
+              bookId: book.id,
+              organization: state.organization,
+              cache: _shelfProfiles,
+              shelf: true,
+            )
+          : null,
       sourceLabel: state.combinedShelf
           ? (book) => bookshelfSource(book.id, _offline)
           : null,
@@ -2862,6 +2893,16 @@ class SettingsPage extends StatelessWidget {
           const SizedBox(height: 14),
           _sectionEntry(
             context,
+            id: 'comic',
+            title: '漫画识别',
+            subtitle: '自动识别阈值与判定依据',
+            code: 'SYSTEM / COMIC',
+            icon: CupertinoIcons.photo,
+            options: _comicOptions,
+          ),
+          const SizedBox(height: 14),
+          _sectionEntry(
+            context,
             id: 'effects',
             title: '性能与动效',
             subtitle: '振动反馈、帧率偏好与动态效果',
@@ -3246,6 +3287,15 @@ class SettingsPage extends StatelessWidget {
           ),
         ],
     ],
+  ];
+
+  List<Widget> _comicOptions(BuildContext context) => [
+    ComicSettingsSection(
+      organization: state.organization,
+      onError: (message) {
+        if (context.mounted) showNovelFeedback(context, message);
+      },
+    ),
   ];
 
   List<Widget> _effectsOptions(BuildContext context) => [
@@ -4173,7 +4223,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
 
   List<({NovelVolume? volume, int? chapter})> _directory() {
     if (isLoading || loadError != null) return const [];
-    final volumes = NovelVolume.of(novel.directoryChapters);
+    final volumes = novel.directoryVolumes;
     if (_directoryBook != novel.id) _expandedVolumes.clear();
     _expandedVolumes.retainAll(volumes.map((volume) => volume.key));
     if (volumes.isNotEmpty) _directoryBook = novel.id;
@@ -4477,6 +4527,16 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                   if (novel.tags.isNotEmpty) ...[
                                     const SizedBox(height: 20),
                                     _tags(context),
+                                  ],
+                                  if (isLocalBook(novel.id) &&
+                                      _localStore != null) ...[
+                                    const SizedBox(height: 20),
+                                    DetailComicSection(
+                                      bookId: novel.id,
+                                      store: _localStore!,
+                                      organization: state.organization,
+                                      reduceMotion: _reduceMotion,
+                                    ),
                                   ],
                                   if (_resumeChapter != null) ...[
                                     const SizedBox(height: 24),
@@ -5272,11 +5332,22 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   }
 
   String get _directoryCountLabel {
-    final count = novel.directory.length;
-    final volumes = NovelVolume.of(
-      novel.directoryChapters,
-    ).where((volume) => volume.title.isNotEmpty).length;
+    final groups = novel.directoryVolumes;
+    final pageGroups = groups
+        .where((volume) => volume.firstPage != null)
+        .toList(growable: false);
     final unit = novel.navigation?.entries.isNotEmpty == true ? '项' : '章';
+    if (pageGroups.isNotEmpty) {
+      final pages = pageGroups.fold<int>(
+        0,
+        (total, volume) => total + volume.length,
+      );
+      final rest = novel.directory.length - pages;
+      final summary = '$pages 页 · ${pageGroups.length} 组';
+      return rest > 0 ? '$summary · $rest $unit' : summary;
+    }
+    final count = novel.directory.length;
+    final volumes = groups.where((volume) => volume.title.isNotEmpty).length;
     return '${volumes > 0 ? '$volumes 卷 · ' : ''}$count $unit';
   }
 
@@ -5359,7 +5430,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                       ),
                       const SizedBox(height: 5),
                       AppText(
-                        '${volume.length} ${novel.navigation?.entries.isNotEmpty == true ? '项' : '章'}${cached == null ? '' : ' · $cached'}',
+                        '${volume.length} ${volume.firstPage != null ? '页' : (novel.navigation?.entries.isNotEmpty == true ? '项' : '章')}${cached == null ? '' : ' · $cached'}',
                         style: TextStyle(
                           fontSize: 13,
                           height: 1.5,
@@ -5622,6 +5693,48 @@ typedef _PreparedReaderChapter = ({
   ReaderContent unfiltered,
 });
 
+/// Theme-surface placeholder shown while auto comic detection is still
+/// running; avoids a flash of the text reader or a black frame for novels
+/// before the route resolves.
+class _ComicOpeningCover extends StatelessWidget {
+  const _ComicOpeningCover();
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+    key: const ValueKey('comic-opening-cover'),
+    color: Theme.of(context).colorScheme.surface,
+    child: const SizedBox.expand(),
+  );
+}
+
+/// Calls [onSettled] once after the first comic frame paints.
+class _ComicOpeningSettled extends StatefulWidget {
+  const _ComicOpeningSettled({required this.onSettled, required this.child});
+  final VoidCallback onSettled;
+  final Widget child;
+
+  @override
+  State<_ComicOpeningSettled> createState() => _ComicOpeningSettledState();
+}
+
+class _ComicOpeningSettledState extends State<_ComicOpeningSettled> {
+  bool _sent = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_sent) {
+        _sent = true;
+        widget.onSettled();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class ReaderPage extends StatefulWidget {
   const ReaderPage({
     super.key,
@@ -5635,6 +5748,7 @@ class ReaderPage extends StatefulWidget {
     this.initialPosition,
     this.dictionaryLauncher,
     this.verifiedReadingElapsed,
+    this.comicDetectionForTest,
   });
   final Novel novel;
   final LibraryState state;
@@ -5652,6 +5766,10 @@ class ReaderPage extends StatefulWidget {
   /// Deterministic monotonic clock for causal reader integration fixtures.
   @visibleForTesting
   final Duration Function()? verifiedReadingElapsed;
+
+  /// Deterministic automatic comic detection for reader routing fixtures.
+  @visibleForTesting
+  final Future<bool> Function(int bookId)? comicDetectionForTest;
 
   @override
   State<ReaderPage> createState() => _ReaderPageState();
@@ -5807,15 +5925,20 @@ class _ReaderPageState extends State<ReaderPage>
     final chapter = _chapter;
     _volumeTimer = Timer(const Duration(seconds: 1), () {
       final content = _currentContent;
-      if (!mounted || !_verifiedEligible || !_readingActivity.active ||
-          content == null || chapter != _chapter) return;
+      if (!mounted ||
+          !_verifiedEligible ||
+          !_readingActivity.active ||
+          content == null ||
+          chapter != _chapter)
+        return;
       void record(Iterable<(int, int, int)> ranges) {
         var count = 0;
         var fresh = false;
         for (final (index, from, until) in ranges) {
           if (index < 0 || index >= content.paragraphs.length) continue;
           final text = content.paragraphs[index];
-          final image = readerIllustrationUrl(text) != null || text.trim() == '[插图]';
+          final image =
+              readerIllustrationUrl(text) != null || text.trim() == '[插图]';
           final end = image ? 1 : until.clamp(0, text.length);
           final start = image ? 0 : from.clamp(0, end);
           if (start >= end) continue;
@@ -5824,8 +5947,14 @@ class _ReaderPageState extends State<ReaderPage>
           void add(int limit) {
             if (limit <= cursor) return;
             fresh = true;
-            if (!image) count += text.substring(cursor, limit).replaceAll(RegExp(r'\s+'), '').runes.length;
+            if (!image)
+              count += text
+                  .substring(cursor, limit)
+                  .replaceAll(RegExp(r'\s+'), '')
+                  .runes
+                  .length;
           }
+
           for (final (lo, hi) in spans) {
             if (lo >= end) break;
             add(math.min(end, lo));
@@ -5844,15 +5973,606 @@ class _ReaderPageState extends State<ReaderPage>
         }
         if (fresh) _readingActivity.recordVisiblePage(count);
       }
+
       if (_paginated) {
         for (final leaf in _paged.visibleLeaves) {
-          record(leaf.fragments.where((f) => !f.rule).map((f) => (f.paragraph, f.start, f.end)));
+          record(
+            leaf.fragments
+                .where((f) => !f.rule)
+                .map((f) => (f.paragraph, f.start, f.end)),
+          );
         }
-      } else if (_scroll.hasClients && !_scroll.position.isScrollingNotifier.value) {
-        record(_paragraphRegistry.visibleRanges(_scroll.offset + _readingInset,
-            _scroll.offset + _scroll.position.viewportDimension, content));
+      } else if (_scroll.hasClients &&
+          !_scroll.position.isScrollingNotifier.value) {
+        record(
+          _paragraphRegistry.visibleRanges(
+            _scroll.offset + _readingInset,
+            _scroll.offset + _scroll.position.viewportDimension,
+            content,
+          ),
+        );
       }
     });
+  }
+
+  // Comic reader mode (local books only). `_comicRouteKnown` is false while
+  // the automatic detection is still running; `_comicMode` is the resolved
+  // route (true = comic view, false = text reader).
+  bool _comicRouteKnown = true;
+  bool _comicMode = false;
+  bool _comicPagesLoading = false;
+  String? _comicPagesError;
+  ComicPageSequence? _comicPages;
+  ComicIncrementalSequence? _comicSequence;
+  int? _comicFrame;
+  List<ComicChapterInfo> _comicChapters = const [];
+  bool _comicBackgroundLoading = false;
+  ComicReaderPreferences? _comicReaderPrefs;
+  int _comicPageIndex = 0;
+  int _comicTargetChapterId = 0;
+  int _comicTargetParagraph = 0;
+  int _comicSession = 0;
+
+  LocalBookStore? get _comicStore {
+    final NovelRepository repository = widget.repository;
+    if (repository is OfflineNovelRepository) return repository.local;
+    if (repository is LibrarySearchRepository) return repository.local;
+    return null;
+  }
+
+  /// Resolves the comic/novel route for local books. Non-local books are
+  /// untouched. Detection errors degrade to the text reader.
+  void _initComicRoute() {
+    if (!isLocalBook(widget.novel.id)) {
+      _comicRouteKnown = true;
+      return;
+    }
+    final prefs = widget.state.organization.comicReaderPreferences;
+    _comicReaderPrefs = prefs;
+    final override = widget.state.organization.comicModeOverride(
+      widget.novel.id,
+    );
+    if (override == ComicModeOverride.comic) {
+      _comicRouteKnown = true;
+      _comicMode = true;
+      _startComicPages(seed: true);
+      return;
+    }
+    if (override == ComicModeOverride.novel) {
+      _comicRouteKnown = true;
+      _comicMode = false;
+      return;
+    }
+    // A fixed-layout (`pre-paginated`) book is a strong comic signal: open
+    // directly without running the full content scan. Manual novel override
+    // above always wins.
+    final prePaginated =
+        _sourceBook.prePaginated ||
+        (_comicStore?.book(widget.novel.id)?.prePaginated ?? false);
+    if (prePaginated) {
+      _comicRouteKnown = true;
+      _comicMode = true;
+      _startComicPages(seed: true);
+      return;
+    }
+    _comicRouteKnown = false;
+    final generation = ++_comicSession;
+    unawaited(_resolveAutoComicRoute(generation));
+  }
+
+  Future<void> _resolveAutoComicRoute(int generation) async {
+    bool comic = false;
+    final scanned = <int, List<ComicReaderPage>>{};
+    try {
+      final detector = widget.comicDetectionForTest;
+      if (detector != null) {
+        comic = await detector(widget.novel.id);
+      } else if (_comicStore case final store?) {
+        final source = store.book(widget.novel.id);
+        final detection = await store.comicDetection(
+          widget.novel.id,
+          thresholds: widget.state.organization.comicThresholds,
+          cancelled: () => !mounted || generation != _comicSession,
+          onChapter: (index, id, paragraphs) {
+            if (index < _sourceBook.chapters.length &&
+                _sourceBook.chapters[index].id == id) {
+              scanned[index] = comicPagesFromParagraphs(
+                paragraphs: paragraphs,
+                chapterIndex: index,
+                chapterId: id,
+              );
+            }
+          },
+        );
+        if (!identical(source, store.book(widget.novel.id))) scanned.clear();
+        comic = detection?.isComic == true;
+      }
+    } catch (_) {
+      comic = false;
+    }
+    if (!mounted || generation != _comicSession) return;
+    setState(() {
+      _comicRouteKnown = true;
+      _comicMode = comic;
+    });
+    if (comic) _startComicPages(seed: true, scanned: scanned);
+  }
+
+  /// Loads the comic page list incrementally by chapter for the current book.
+  /// When [seed] is true the saved reading coordinate (or the chapter chosen
+  /// by a jump from the text reader) becomes the comic start coordinate.
+  /// [scanned] reuses chapter pages already produced during auto detection.
+  void _startComicPages({
+    bool seed = false,
+    Map<int, List<ComicReaderPage>> scanned = const {},
+  }) {
+    final generation = ++_comicSession;
+    _comicSequence?.cancel();
+    _comicSequence = null;
+    _comicChapters = const [];
+    _comicBackgroundLoading = false;
+    final store = _comicStore;
+    if (store == null) {
+      _comicPagesError = '无法读取本地漫画页面';
+      _comicPagesLoading = false;
+      _comicPages = null;
+      return;
+    }
+    _comicPagesLoading = true;
+    _comicPagesError = null;
+    _comicPages = null;
+    if (seed) _seedComicTarget();
+    final book = _sourceBook;
+    final manager = ComicIncrementalSequence(
+      novel: book,
+      loadBody: (_, chapter) => store.chapterContent(book.id, chapter),
+      concurrency: store.isLinkedBook(book.id) || store.isOmnibus(book.id)
+          ? 1
+          : 4,
+      scanned: scanned,
+      targetChapterId: _comicTargetChapterId,
+      targetParagraph: _comicTargetParagraph,
+      cancelled: () => !mounted || generation != _comicSession,
+      onChanged: (sequence) => _onComicSequenceChanged(generation, sequence),
+      onSettled: (sequence) => _onComicSequenceSettled(generation, sequence),
+    );
+    _comicSequence = manager;
+    manager.start();
+    // Reuse a synchronous snapshot (for example chapters already scanned by
+    // detection) without waiting for an extra frame.
+    _applyComicSequenceState(manager, initial: true);
+  }
+
+  /// Restores the saved reading coordinate `(chapterId, paragraph)` as the
+  /// comic start coordinate.
+  void _seedComicTarget() {
+    final saved =
+        widget.initialBookmark?.position ??
+        widget.initialPosition ??
+        widget.state.positionFor(widget.novel.id);
+    if (saved != null) {
+      final index = widget.state.chapterForPosition(_sourceBook, saved);
+      if (index != null && index >= 0 && index < _sourceBook.chapters.length) {
+        _comicTargetChapterId = _sourceBook.chapters[index].id;
+        if (saved.chapterId > 0 && saved.chapterId != _comicTargetChapterId) {
+          _comicTargetChapterId = saved.chapterId;
+        }
+        _comicTargetParagraph = saved.paragraphIndex ?? 0;
+        return;
+      }
+    }
+    if (_sourceBook.chapters.isNotEmpty) {
+      _comicTargetChapterId = _sourceBook.chapters[_chapter].id;
+      _comicTargetParagraph = 0;
+    }
+  }
+
+  void _applyComicSequenceState(
+    ComicIncrementalSequence manager, {
+    required bool initial,
+  }) {
+    final snapshot = manager.snapshot;
+    _comicChapters = manager.chapters;
+    _comicBackgroundLoading = !manager.isComplete && manager.hasPendingChapters;
+    if (manager.isComplete &&
+        manager.failedChapters > 0 &&
+        (snapshot == null || snapshot.isEmpty)) {
+      _comicPages = null;
+      _comicPagesError = '漫画页面读取失败';
+      _comicPagesLoading = false;
+      return;
+    }
+    if (snapshot == null) return;
+    final firstScreen = initial || _comicPages == null;
+    _comicPages = snapshot;
+    _comicPageIndex = 0;
+    _comicPagesError = null;
+    _comicPagesLoading = false;
+    final targetChapterIndex = _sourceBook.chapters.indexWhere(
+      (c) => c.id == _comicTargetChapterId,
+    );
+    final exact = snapshot.exactIndexFor(
+      _comicTargetChapterId,
+      _comicTargetParagraph,
+    );
+    final resolved =
+        exact ??
+        snapshot.indexFor(
+          chapterId: _comicTargetChapterId,
+          paragraph: _comicTargetParagraph,
+          chapterIndex: targetChapterIndex >= 0 ? targetChapterIndex : null,
+        );
+    if (resolved != null) {
+      _comicPageIndex = resolved;
+      final page = snapshot[resolved];
+      if (page != null && (firstScreen || exact != null)) {
+        if (firstScreen) {
+          // A missing/empty/failed target chapter falls back to an existing
+          // page; keep later snapshots anchored to that real coordinate.
+          _comicTargetChapterId = page.chapterId;
+          _comicTargetParagraph = page.paragraph;
+        }
+        _chapter = page.chapterIndex;
+      }
+    }
+  }
+
+  void _onComicSequenceChanged(
+    int generation,
+    ComicIncrementalSequence manager,
+  ) {
+    if (!mounted ||
+        generation != _comicSession ||
+        !identical(manager, _comicSequence)) {
+      return;
+    }
+    // Deliver the target immediately. Coalesce remaining file completions
+    // before rebuilding the global page and chapter lists.
+    if (_comicPages == null || manager.isComplete) {
+      if (_comicFrame case final frame?) {
+        SchedulerBinding.instance.cancelFrameCallbackWithId(frame);
+        _comicFrame = null;
+      }
+      setState(() => _applyComicSequenceState(manager, initial: false));
+      return;
+    }
+    _comicFrame ??= SchedulerBinding.instance.scheduleFrameCallback((_) {
+      _comicFrame = null;
+      if (!mounted ||
+          generation != _comicSession ||
+          !identical(manager, _comicSequence)) {
+        return;
+      }
+      setState(() => _applyComicSequenceState(manager, initial: false));
+    });
+  }
+
+  void _onComicSequenceSettled(
+    int generation,
+    ComicIncrementalSequence manager,
+  ) {
+    if (!mounted ||
+        generation != _comicSession ||
+        !identical(manager, _comicSequence)) {
+      return;
+    }
+    final failed = manager.failedChapters;
+    final snapshot = manager.snapshot;
+    if (failed > 0 && snapshot != null && snapshot.isNotEmpty) {
+      showNovelFeedback(context, '有 $failed 个章节读取失败，已跳过');
+    }
+  }
+
+  /// Back-fills the page coordinate to the existing `(chapterIndex,
+  /// chapterId, paragraph)` progress record. The record keeps the paragraph
+  /// index plus a chapter-relative page position for comic pages.
+  void _comicPageChanged(int index) {
+    final sequence = _comicPages;
+    if (sequence == null) return;
+    final coordinate = sequence.saveCoordinate(index);
+    if (coordinate == null) return;
+    _comicPageIndex = index;
+    _comicTargetChapterId = coordinate.chapterId;
+    _comicTargetParagraph = coordinate.paragraph;
+    _chapter = coordinate.chapterIndex;
+    // Position of this page inside its chapter (0-based); comic mode never
+    // loads `_currentContent`, so the chapter page, not paragraph text, is
+    // the progress within the chapter.
+    final positionInChapter = coordinate.pageIndex;
+    final pagesInChapter = coordinate.pageCount;
+    final offset = pagesInChapter > 1
+        ? positionInChapter / (pagesInChapter - 1)
+        : 0.0;
+    unawaited(
+      widget.state
+          .savePosition(
+            novel: _sourceBook,
+            chapter: coordinate.chapterIndex,
+            offset: offset,
+            maximum: 1,
+            width: MediaQuery.sizeOf(context).width,
+            paragraphIndex: coordinate.paragraph,
+            chapterPage: positionInChapter + 1,
+            chapterPages: pagesInChapter,
+          )
+          .catchError((Object _) {
+            if (mounted) showNovelFeedback(context, '漫画阅读进度保存失败');
+          }),
+    );
+  }
+
+  void _comicBookmarksChanged() {
+    // Only comic mode shows marks; the novel reader keeps its own bookmark UI.
+    if (_comicMode && mounted) setState(() {});
+  }
+
+  /// Saves (or renames) the manual mark of one comic page through the shared
+  /// bookmark store. Renames update the existing record in place, so a page
+  /// never accumulates duplicate bookmarks.
+  Future<void> _saveComicMark(
+    ComicReaderPage page,
+    int pageIndex,
+    String label,
+  ) async {
+    final sequence = _comicPages;
+    final book = _sourceBook;
+    final chapterIndex = page.chapterIndex;
+    if (sequence == null ||
+        chapterIndex < 0 ||
+        chapterIndex >= book.chapters.length ||
+        book.chapters[chapterIndex].id != page.chapterId) {
+      throw const FormatException('当前页面已失效，请重新打开漫画');
+    }
+    final marks = comicPageMarksFromBookmarks(
+      sequence,
+      widget.state.bookmarksFor(book.id),
+    );
+    final existing = marks[pageIndex];
+    if (existing != null) {
+      if (existing.label == label) return;
+      await widget.state.setBookmarkQuote(book.id, existing.bookmarkId, label);
+      return;
+    }
+    var positionInChapter = 0;
+    var pagesInChapter = 0;
+    for (final candidate in sequence.pages) {
+      if (candidate.chapterId != page.chapterId) continue;
+      if (candidate.paragraph < page.paragraph) positionInChapter++;
+      pagesInChapter++;
+    }
+    // Same coordinates the comic progress saver writes, plus the exact
+    // paragraph so duplicate image URLs stay independent pages.
+    final offset = pagesInChapter > 1
+        ? positionInChapter / (pagesInChapter - 1)
+        : 0.0;
+    final position = ReadingPosition(
+      chapter: chapterIndex,
+      chapterId: page.chapterId,
+      offset: offset,
+      fraction: offset,
+      fontSize: _fontSize,
+      lineHeight: _lineHeight,
+      width: MediaQuery.sizeOf(context).width,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      paragraphIndex: page.paragraph,
+      chapterPage: positionInChapter + 1,
+      chapterPages: pagesInChapter,
+    );
+    final saved = await widget.state.addBookmark(
+      novel: book,
+      position: position,
+      quote: label,
+      imageUrl: page.url,
+    );
+    if (saved == null) throw const FormatException('当前页面无法保存标记');
+  }
+
+  Future<void> _removeComicMark(ComicPageMark mark) =>
+      widget.state.removeBookmark(_sourceBook.id, mark.bookmarkId);
+
+  void _comicPrefsChanged(ComicReaderPreferences next) {
+    setState(() => _comicReaderPrefs = next);
+    unawaited(
+      widget.state.organization.setComicReaderPreferences(next).catchError((
+        Object _,
+      ) {
+        if (!mounted || !identical(_comicReaderPrefs, next)) return;
+        setState(() {
+          _comicReaderPrefs = widget.state.organization.comicReaderPreferences;
+        });
+        showNovelFeedback(context, '漫画阅读设置保存失败，请重试');
+      }),
+    );
+  }
+
+  /// Switches the book back to the text reader and records the manual
+  /// override so later openings stay in novel mode.
+  void _switchComicToNovel() {
+    final chapterId = _comicTargetChapterId;
+    final paragraph = _comicTargetParagraph;
+    // Drops any pending comic page load or scroll refinement.
+    _comicSession++;
+    _comicSequence?.cancel();
+    _comicSequence = null;
+    _comicChapters = const [];
+    _comicBackgroundLoading = false;
+    setState(() => _comicMode = false);
+    unawaited(_persistComicOverride(ComicModeOverride.novel));
+    final chapter = _sourceBook.chapters.indexWhere((c) => c.id == chapterId);
+    if (chapter < 0) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final target = ReadingPosition(
+        chapter: chapter,
+        chapterId: chapterId,
+        offset: 0,
+        fraction: 0,
+        fontSize: _fontSize,
+        lineHeight: _lineHeight,
+        width: MediaQuery.sizeOf(context).width,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+        paragraphIndex: paragraph,
+      );
+      _go(chapter, position: target);
+    });
+  }
+
+  bool get _comicEntryAvailable =>
+      _comicStore != null &&
+      _comicPagesError == null &&
+      !(_comicMode && _comicPagesLoading);
+
+  /// Enters comic mode from the text reader chrome for local books.
+  void _enterComicFromText() {
+    // Flush the current text anchor synchronously so the comic view opens at
+    // the same chapter / paragraph.
+    final visible = _currentPosition();
+    _savePosition(notify: false);
+    _comicTargetChapterId = _sourceBook.chapters.isEmpty
+        ? 0
+        : _sourceBook.chapters[_chapter].id;
+    final position = visible ?? widget.state.positionFor(_sourceBook.id);
+    _comicTargetParagraph =
+        position != null &&
+            position.chapter == _chapter &&
+            position.paragraphIndex != null
+        ? position.paragraphIndex!
+        : 0;
+    setState(() => _comicMode = true);
+    unawaited(_persistComicOverride(ComicModeOverride.comic));
+    _startComicPages();
+  }
+
+  void _retryComicPages() {
+    final manager = _comicSequence;
+    if (manager != null && manager.failedChapters > 0) {
+      final hadPages = manager.snapshot?.isNotEmpty ?? false;
+      setState(() {
+        _comicPagesError = null;
+        if (!hadPages) {
+          _comicPages = null;
+          _comicPagesLoading = true;
+        }
+      });
+      if (manager.retryFailed()) return;
+    }
+    _startComicPages();
+    setState(() {});
+  }
+
+  Future<void> _persistComicOverride(ComicModeOverride mode) async {
+    try {
+      await widget.state.organization.setComicModeOverride(
+        _sourceBook.id,
+        mode,
+      );
+    } catch (_) {
+      if (mounted) showNovelFeedback(context, '内容模式保存失败，请重试');
+    }
+  }
+
+  Widget _comicScaffold(BuildContext context) {
+    final prefs =
+        _comicReaderPrefs ?? widget.state.organization.comicReaderPreferences;
+    final title = _sourceBook.title;
+    final canvas = comicCanvasColor(
+      prefs.backgroundColor,
+      Theme.of(context).brightness,
+      Theme.of(context).colorScheme.surface,
+    );
+    final foreground =
+        ThemeData.estimateBrightnessForColor(canvas) == Brightness.dark
+        ? Colors.white
+        : Colors.black87;
+    Widget body;
+    final sequence = _comicPages;
+    if (sequence == null) {
+      body = ColoredBox(
+        color: canvas,
+        child: Center(
+          key: const ValueKey('comic-pages-loading'),
+          child: _comicPagesError == null
+              ? CupertinoActivityIndicator(radius: 14, color: foreground)
+              : Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      AppText(
+                        _comicPagesError!,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: foreground,
+                          fontSize: 14,
+                          height: 1.5,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 8,
+                        children: [
+                          TextButton(
+                            key: const ValueKey('comic-pages-retry'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: foreground,
+                            ),
+                            onPressed: _retryComicPages,
+                            child: const AppText('重试'),
+                          ),
+                          TextButton(
+                            key: const ValueKey('comic-pages-novel'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: foreground,
+                            ),
+                            onPressed: _switchComicToNovel,
+                            child: const AppText('切回小说模式'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+        ),
+      );
+    } else {
+      body = ComicReaderView(
+        key: const ValueKey('comic-reader-view'),
+        title: title,
+        pages: sequence,
+        initialIndex: _comicPageIndex,
+        preferences: prefs,
+        onPreferencesChanged: _comicPrefsChanged,
+        onPageChanged: _comicPageChanged,
+        onExit: _exitReader,
+        onSwitchToNovel: _switchComicToNovel,
+        state: widget.state,
+        chapters: _comicChapters,
+        backgroundLoading: _comicBackgroundLoading,
+        onRequestChapter: (index) {
+          final manager = _comicSequence;
+          if (manager == null) return;
+          manager.prioritizeChapter(index);
+          if (mounted) {
+            setState(() => _comicChapters = manager.chapters);
+          }
+        },
+        marks: comicPageMarksFromBookmarks(
+          sequence,
+          widget.state.bookmarksFor(_sourceBook.id),
+        ),
+        onSaveMark: _saveComicMark,
+        onRemoveMark: _removeComicMark,
+        markChanges: widget.state.bookmarkChanges,
+      );
+    }
+    return PopScope<void>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_exitReader());
+      },
+      child: body,
+    );
   }
 
   void _syncReadingActivity() {
@@ -6361,6 +7081,8 @@ class _ReaderPageState extends State<ReaderPage>
     _activityForeground =
         lifecycle == null || lifecycle == AppLifecycleState.resumed;
     _releaseReadingPosition = widget.state.holdReadingPosition(widget.novel.id);
+    widget.state.bookmarkChanges.addListener(_comicBookmarksChanged);
+    _initComicRoute();
     _hideSystemStatus = _readerPreferences.hideSystemStatus;
     _showStatusInfo = _readerPreferences.showStatusInfo;
     _readerMode = _readerPreferences.mode;
@@ -6430,6 +7152,8 @@ class _ReaderPageState extends State<ReaderPage>
       );
       widget.state.readerSettingsChanges.addListener(_paperChanged);
       widget.state.illustrationChanges.addListener(_illustrationLayoutChanged);
+      oldWidget.state.bookmarkChanges.removeListener(_comicBookmarksChanged);
+      widget.state.bookmarkChanges.addListener(_comicBookmarksChanged);
       _paper = _readerPreferences.paper;
       _hideSystemStatus = _readerPreferences.hideSystemStatus;
       _showStatusInfo = _readerPreferences.showStatusInfo;
@@ -6462,6 +7186,10 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   void dispose() {
+    _comicSession++;
+    _comicSequence?.cancel();
+    _comicSequence = null;
+    widget.state.bookmarkChanges.removeListener(_comicBookmarksChanged);
     widget.state.illustrationChanges.removeListener(_illustrationLayoutChanged);
     _selection.removeListener(_syncReadingActivity);
     _readingActivity.dispose();
@@ -7957,7 +8685,7 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   void _savePosition({bool notify = true, bool finalSave = false}) {
-    if (_jumpDecisionOpen) return;
+    if (_comicMode || _jumpDecisionOpen) return;
     if (_returningToChapter != null) {
       if (_chapter != _returningToChapter || !_ready || _restoring) return;
       _returningToChapter = null;
@@ -8224,10 +8952,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   double _readerHeaderTop(BuildContext context) {
     final safe = MediaQuery.viewPaddingOf(context).top;
-    return math.max(
-      0.0,
-      safe + _chromeStatusInset(context) - 6,
-    );
+    return math.max(0.0, safe + _chromeStatusInset(context) - 6);
   }
 
   Widget _pagedLeaf(
@@ -9510,6 +10235,9 @@ class _ReaderPageState extends State<ReaderPage>
     if (!await _confirmReadingDetour() || !mounted) return;
     await _presentReadingMoment();
     if (!mounted) return;
+    _comicSession++;
+    _comicSequence?.cancel();
+    _comicSequence = null;
     setState(() => _allowExit = true);
     await WidgetsBinding.instance.endOfFrame;
     if (mounted) Navigator.pop(context);
@@ -9607,6 +10335,15 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   Widget build(BuildContext context) {
+    if (isLocalBook(widget.novel.id) && (!_comicRouteKnown || _comicMode)) {
+      // Waiting for automatic detection only shows the opening cover. Once
+      // the comic view renders, its first frame settles the handoff.
+      if (!_comicRouteKnown) return const _ComicOpeningCover();
+      return _ComicOpeningSettled(
+        onSettled: () => _settleInitialContent(true),
+        child: _comicScaffold(context),
+      );
+    }
     _lastDirectoryOrdinal = _directoryOrdinal;
     var chapter = _sourceBook.chapters.isEmpty
         ? const NovelChapter('目录为空', '')
@@ -9751,6 +10488,18 @@ class _ReaderPageState extends State<ReaderPage>
                           ),
                         ),
                       ),
+                      if (isLocalBook(_sourceBook.id))
+                        SizedBox(
+                          width: 46,
+                          child: GlassIconButton(
+                            key: const ValueKey('reader-comic-entry'),
+                            icon: CupertinoIcons.photo,
+                            label: '漫画模式',
+                            onPressed: _comicEntryAvailable
+                                ? _enterComicFromText
+                                : null,
+                          ),
+                        ),
                       SizedBox(
                         width: 46,
                         child: GlassIconButton(
@@ -10592,8 +11341,7 @@ class _ReaderPageState extends State<ReaderPage>
                 MediaQuery.paddingOf(context).left,
                 0,
                 MediaQuery.paddingOf(context).right,
-                readerDockBottomPadding(context) -
-                    0.0,
+                readerDockBottomPadding(context) - 0.0,
               ),
               child: Padding(
                 key: const ValueKey('reader-chrome-dock'),
@@ -10980,9 +11728,7 @@ class _ReaderPageState extends State<ReaderPage>
                         12,
                         0,
                         chapter + 1 == _sourceBook.chapters.length
-                            ? 48 +
-                                  prefs.marginBottom +
-                                  0.0
+                            ? 48 + prefs.marginBottom + 0.0
                             : 12,
                       ),
                       child: chapter + 1 < _sourceBook.chapters.length

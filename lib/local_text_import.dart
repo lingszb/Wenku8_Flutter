@@ -181,11 +181,13 @@ Future<List<NovelChapter>> importTextChapters(
   String name,
   void Function(int index, String body) save, {
   LocalImportOptions options = const LocalImportOptions(),
+  void Function(int index, List<String> paragraphs)? onChapter,
 }) async => (await indexTextChapters(
   file.openRead().transform(utf8.decoder),
   name,
   options: options,
   save: save,
+  onChapter: onChapter,
 )).chapters;
 
 /// Linked TXT stores only ranges into the unchanged decoded source. Both modes
@@ -196,6 +198,7 @@ indexTextChapters(
   String name, {
   LocalImportOptions options = const LocalImportOptions(),
   void Function(int index, String body)? save,
+  void Function(int index, List<String> paragraphs)? onChapter,
 }) async {
   final chapters = <NovelChapter>[];
   final ranges = <List<int>>[];
@@ -225,6 +228,7 @@ indexTextChapters(
       ),
     );
     ranges.add([rangeStart, rangeEnd]);
+    if (onChapter != null) onChapter(chapters.length, paragraphs);
     save?.call(chapters.length, paragraphs.join('\n\n'));
     part++;
     length = 0;
@@ -249,7 +253,7 @@ indexTextChapters(
       } else {
         if (length == 0) rangeStart = line.start;
         rangeEnd = line.end;
-        if (save != null) paragraphs.add(value);
+        if (save != null || onChapter != null) paragraphs.add(value);
         length += value.length + 2;
         if (length >= 100000) flush();
       }

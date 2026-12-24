@@ -10,6 +10,7 @@ import 'app_ui.dart';
 import 'app_interactions.dart';
 import 'local_platform.dart';
 import 'local_book_media.dart';
+import 'local_epub_media.dart' show localEpubImageHeaderDimensions;
 import 'local_image_layout.dart';
 import 'gallery_save_button.dart';
 
@@ -174,7 +175,9 @@ class ReaderIllustrationCache {
       );
     }
     // Indexed comic chapters often have no unresolved images at all.
-    final unresolved = ordered.where((url) => !result.containsKey(url)).toList();
+    final unresolved = ordered
+        .where((url) => !result.containsKey(url))
+        .toList();
     for (var start = 0; start < unresolved.length && current(); start += 4) {
       final batch = unresolved.skip(start).take(4).toList();
       final reads = LocalBookMedia.loadBatch([
@@ -266,6 +269,20 @@ class ReaderIllustrationCache {
 
   Future<Uint8List> load(String url) => _requestFor(url).future;
 
+  /// A thumbnail may already have supplied bytes without a page-size entry.
+  /// Keep only header dimensions on the weak byte key. EXIF/unsupported files
+  /// still go through the codec rather than trusting unverified geometry.
+  Size? comicSizeOf(String url) {
+    if (sizeOf(url) case final size?) return size;
+    final bytes = peek(url);
+    if (bytes == null) return null;
+    final header = localEpubImageHeaderDimensions(bytes);
+    if (header == null) return null;
+    final size = Size(header.width.toDouble(), header.height.toDouble());
+    _sizes[bytes] = size;
+    return size;
+  }
+
   /// Warm a small reading window, including pixels, rather than just ZIP bytes.
   /// Stop between images when the reader moves; a failure keeps its normal retry.
   Future<void> prefetch(
@@ -273,6 +290,7 @@ class ReaderIllustrationCache {
     required BuildContext context,
     required Size available,
     required bool Function() current,
+    int? Function(Size size)? comicWidth,
   }) async {
     final ratio = MediaQuery.devicePixelRatioOf(context);
     final epoch = _epoch;
@@ -284,7 +302,9 @@ class ReaderIllustrationCache {
       final url = window[i];
       // Never make the first visible page wait for speculative I/O. Pair
       // adjacent local reads after it, keeping pixel decoding sequential.
-      if (i > 0 && !scheduled.containsKey(url) && url.startsWith('wenku-local:')) {
+      if ((i > 0 || (comicWidth != null && window.length > 1)) &&
+          !scheduled.containsKey(url) &&
+          url.startsWith('wenku-local:')) {
         final reads = LocalBookMedia.loadBatch([
           for (final next in window.skip(i).take(2))
             if (next.startsWith('wenku-local:') &&
@@ -293,34 +313,48 @@ class ReaderIllustrationCache {
               next,
         ]);
         for (final entry in reads.entries) {
-          final request = _requestFor(entry.key, input: entry.value, retain: false);
+          final request = _requestFor(
+            entry.key,
+            input: entry.value,
+            retain: false,
+          );
           scheduled[entry.key] = request;
           // A later page can fail before we finish decoding its neighbour.
           unawaited(request.future.then<void>((_) {}, onError: (Object _) {}));
         }
       }
       try {
-        final request = scheduled.remove(url) ?? _requestFor(url, retain: false);
+        final request =
+            scheduled.remove(url) ?? _requestFor(url, retain: false);
         final bytes = await request.future;
         if (!context.mounted || !active() || !_current(url, request.source)) {
           return;
         }
         _rememberBytes(url, bytes, request.source, allowEviction: true);
-        final size = await _size(bytes);
+        final size =
+            (comicWidth == null ? null : comicSizeOf(url)) ??
+            await _size(bytes);
         if (!context.mounted || !active() || !_current(url, request.source)) {
           return;
         }
         _rememberDimensions(url, size, request.source);
-        final provider = _decodeProvider(
-          url,
-          bytes,
-          request.source,
-          readerIllustrationDecodeWidth(
-            imageSize: size,
-            available: available,
-            devicePixelRatio: ratio,
-          ),
-        );
+        // Match Image.memory's exact key, including the native-size case.
+        final ImageProvider provider = comicWidth == null
+            ? _decodeProvider(
+                url,
+                bytes,
+                request.source,
+                readerIllustrationDecodeWidth(
+                  imageSize: size,
+                  available: available,
+                  devicePixelRatio: ratio,
+                ),
+              )
+            : ResizeImage.resizeIfNeeded(
+                comicWidth(size),
+                null,
+                MemoryImage(bytes),
+              );
         final key = await provider.obtainKey(ImageConfiguration.empty);
         if (!context.mounted || !active() || !_current(url, request.source)) {
           return;
@@ -335,6 +369,7 @@ class ReaderIllustrationCache {
           onError: (error, stack) => failed = true,
         );
         if (!failed &&
+            provider is ResizeImage &&
             context.mounted &&
             active() &&
             _current(url, request.source)) {

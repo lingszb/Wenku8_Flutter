@@ -15,6 +15,8 @@ import 'book_shelf_preferences.dart';
 import 'book_shelf_content_preferences.dart';
 import 'book_tag_catalog.dart';
 import 'local_book_series.dart';
+import 'comic_detection.dart';
+import 'comic_reader_preferences.dart';
 
 enum LocalLibraryView { shelf, list, grid, shelfGrid }
 
@@ -116,9 +118,15 @@ class LocalLibraryPreferences extends ChangeNotifier {
   LocalLibrarySort sort = LocalLibrarySort.recentAdded;
   String selected = all;
   String readingFilter = 'all';
+  String contentFilter = 'all';
+  static const contentFilters = {'all', 'comic', 'novel'};
   String shelfSelected = all;
   final Map<String, Map<String, dynamic>> _groups = {};
   final Map<int, Map<String, dynamic>> _assignments = {};
+  final Map<int, ComicModeOverride> _comicModes = {};
+  ComicDetectionThresholds comicThresholds = const ComicDetectionThresholds();
+  ComicReaderPreferences comicReaderPreferences =
+      const ComicReaderPreferences();
   final _assignmentRevisions = <int, int>{};
   int _nextAssignmentRevision = 0;
   int _clock = 0;
@@ -151,6 +159,37 @@ class LocalLibraryPreferences extends ChangeNotifier {
   String groupOf(int id) {
     final value = _assignments[id]?['group'];
     return value is String && _hasGroup(value) ? value : unfiled;
+  }
+
+  /// Per-book three-state override; books without a record stay automatic.
+  ComicModeOverride comicModeOverride(int id) =>
+      _comicModes[id] ?? ComicModeOverride.auto;
+
+  Map<int, ComicModeOverride> get comicModeOverrides =>
+      Map.unmodifiable(_comicModes);
+
+  /// Comic settings live under their own keys so the existing backup and
+  /// restore path can carry them without touching the classification record.
+  /// [notify] is for callers that restore records after construction; plain
+  /// [load] initialization stays silent.
+  void loadComicPreferences({bool notify = false}) {
+    final stored = preferences.get(comicThresholdsPreferenceKey);
+    comicThresholds = ComicDetectionThresholds.decode(
+      stored is String ? stored : null,
+    );
+    final storedReader = preferences.get(comicReaderPreferencesKey);
+    comicReaderPreferences = ComicReaderPreferences.decode(
+      storedReader is String ? storedReader : null,
+    );
+    _comicModes.clear();
+    for (final key in preferences.getKeys()) {
+      if (!key.startsWith(comicModePreferencePrefix)) continue;
+      final id = int.tryParse(key.substring(comicModePreferencePrefix.length));
+      if (id == null || id <= 0 || id > 0x7fffffff) continue;
+      final mode = decodeComicModePreference(preferences.get(key));
+      if (mode != ComicModeOverride.auto) _comicModes[id] = mode;
+    }
+    if (notify && !_disposed) notifyListeners();
   }
 
   /// An in-memory guard for delayed edits, not a value to persist or synchronize.
@@ -241,6 +280,7 @@ class LocalLibraryPreferences extends ChangeNotifier {
   }
 
   void load() {
+    loadComicPreferences();
     final text = preferences.getString(key);
     if (text == null) return;
     final raw = jsonDecode(text);
@@ -270,6 +310,9 @@ class LocalLibraryPreferences extends ChangeNotifier {
     readingFilter =
         ['unread', 'reading', 'finished'].contains(raw['readingFilter'])
         ? raw['readingFilter'] as String
+        : 'all';
+    contentFilter = contentFilters.contains(raw['contentFilter'])
+        ? raw['contentFilter'] as String
         : 'all';
     _accept(raw['organization']);
     selected = raw['selected'] is String ? raw['selected'] : all;
@@ -484,6 +527,7 @@ class LocalLibraryPreferences extends ChangeNotifier {
     'shelfContent': (content ?? shelfContent).toJson(),
     'sort': sort.name,
     'readingFilter': readingFilter,
+    'contentFilter': contentFilter,
     'selected': selected,
     'shelfSelected': shelfSelected,
     'organization': assignments == null
@@ -568,6 +612,60 @@ class LocalLibraryPreferences extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   });
 
+  Future<void> setComicThresholds(ComicDetectionThresholds value) {
+    final checked = value.clamped;
+    return _organize(() async {
+      if (!await preferences.setString(
+        comicThresholdsPreferenceKey,
+        checked.encode(),
+      )) {
+        throw const FormatException('漫画识别阈值保存失败');
+      }
+      comicThresholds = checked;
+      if (!_disposed) notifyListeners();
+    });
+  }
+
+  /// Device-wide comic reading preferences (direction, background, fit and
+  /// tap zones). Stored next to the existing comic settings; older records
+  /// without the key decode to defaults.
+  Future<void> setComicReaderPreferences(ComicReaderPreferences value) =>
+      _organize(() async {
+        if (!await preferences.setString(
+          comicReaderPreferencesKey,
+          value.encode(),
+        )) {
+          throw const FormatException('漫画阅读设置保存失败');
+        }
+        comicReaderPreferences = value;
+        if (!_disposed) notifyListeners();
+      });
+
+  Future<void> setComicModeOverride(int bookId, ComicModeOverride value) =>
+      _organize(() async {
+        final recordKey = comicModePreferenceKey(bookId);
+        if (recordKey == null) throw const FormatException('书籍标识无效');
+        final next = {..._comicModes};
+        if (value == ComicModeOverride.auto) {
+          next.remove(bookId);
+          if (!await preferences.remove(recordKey)) {
+            throw const FormatException('漫画阅读方式保存失败');
+          }
+        } else {
+          next[bookId] = value;
+          if (!await preferences.setString(
+            recordKey,
+            encodeComicModePreference(value),
+          )) {
+            throw const FormatException('漫画阅读方式保存失败');
+          }
+        }
+        _comicModes
+          ..clear()
+          ..addAll(next);
+        if (!_disposed) notifyListeners();
+      });
+
   Future<void> setSort(LocalLibrarySort value) {
     sort = value;
     return _save();
@@ -578,6 +676,14 @@ class LocalLibraryPreferences extends ChangeNotifier {
       throw const FormatException('阅读状态无效');
     }
     readingFilter = value;
+    return _save();
+  }
+
+  Future<void> setContentFilter(String value) {
+    if (!contentFilters.contains(value)) {
+      throw const FormatException('内容类型筛选无效');
+    }
+    contentFilter = value;
     return _save();
   }
 

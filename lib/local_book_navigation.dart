@@ -418,6 +418,7 @@ extension LocalBookNavigation on LocalBookStore {
         await _maintenanceRecord(metadata, nextRecord);
         _books[member] = nextBook;
         _sources[member] = nextSource;
+        _comicProfiles.remove(member);
         if (restored.chapters != null) LocalBookMedia.evict(member);
         changed = true;
       }

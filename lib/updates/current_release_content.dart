@@ -13,12 +13,18 @@ const releaseRightsNotice =
     '小说、封面和插图归各自权利人所有。请仅使用有权访问的内容，遵守来源网站规则，不得绕过访问限制、破解 DRM，或未经许可传播、出售内容。';
 const releaseReadingNotice = '**书籍目录、正文、封面和插图从本地导入文件或已有历史缓存读取。**';
 const releaseMaintenanceNotice = '项目以稳定维护为主，后续非必要不再发版。';
-const _repository = '仓库已更名为 lingszb/zhijian。旧版若无法检查更新，请从本次发布页下载 ARM64 APK，备份书库后覆盖安装。';
-const _gesture = '阅读器左右边缘可分别设置亮度、目录、书签或日夜切换。';
-const _panel = '重新整理阅读操作面板，听书入口移至顶部耳机按钮。';
-const _material = '新增磨砂、实色材质，支持分别调整按压缩放、导航动效和滚动边缘模糊等效果。';
-const _stats = '统计视图按分类设置，可独立开关总览摘要和阅读纪念，修复切换单项时其余开关闪烁。';
-const _changes = [_repository, _gesture, _panel, _material, _stats];
+const _comicReader = '新增漫画阅读模式，支持从左到右、从右到左翻页和上下滚动，可缩放查看细节。';
+const _pageTools = '支持拆分跨页、裁剪白边和放大镜，可通过底部缩略图或全卷总览跳转、标记页面。';
+const _bookTypes = '导入时自动识别漫画与小说，书架显示类型图标，也可手动切换书籍类型。';
+const _loading = '打开漫画时优先加载上次阅读的位置，跳转后优先加载目标章节和前后章节，减少等待。';
+const _readingFixes = '优化漫画阅读进度恢复和偏好备份，修复全卷总览顶部重复横条及切换翻页方向时的闪烁问题。';
+const _changes = [
+  _comicReader,
+  _pageTools,
+  _bookTypes,
+  _loading,
+  _readingFixes,
+];
 const _androidInstall = '**Android ARM64**：已安装同签名正式版的用户可直接覆盖更新。';
 const _backup = '升级、整理存储或同步前，请先备份重要书籍和阅读记录。';
 const publicReleaseNotes =
@@ -37,11 +43,11 @@ $releaseReadingNotice
 
 ### 本次更新
 
-- $_repository
-- $_gesture
-- $_panel
-- $_material
-- $_stats
+- $_comicReader
+- $_pageTools
+- $_bookTypes
+- $_loading
+- $_readingFixes
 
 ### 后续维护
 

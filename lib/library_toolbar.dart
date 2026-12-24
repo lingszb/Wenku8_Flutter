@@ -186,6 +186,8 @@ class LibraryViewOptions extends StatelessWidget {
     this.gridViewport,
     this.onGridDensity,
     this.showView = true,
+    this.content,
+    this.onContent,
   });
   final bool shelf;
   final bool showView;
@@ -199,6 +201,10 @@ class LibraryViewOptions extends StatelessWidget {
   final ValueChanged<bool> onView;
   final ValueChanged<String> onReading, onSort;
   final ValueChanged<String>? onSource;
+
+  /// Optional content-type filter (for example 全部 / 漫画 / 小说).
+  final String? content;
+  final ValueChanged<String>? onContent;
   final Widget? footer;
   final String? viewHint;
   Widget _choices(
@@ -275,6 +281,15 @@ class LibraryViewOptions extends StatelessWidget {
             },
             source!,
             onSource!,
+          ),
+        if (content != null && onContent != null)
+          _choices(
+            '内容类型',
+            const {'all': '全部', 'comic': '漫画', 'novel': '小说'},
+            const {'all', 'comic', 'novel'}.contains(content)
+                ? content!
+                : 'all',
+            onContent!,
           ),
         _choices(
           '排列顺序',

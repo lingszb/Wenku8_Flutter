@@ -36,6 +36,12 @@ import 'reader_content.dart' show validReaderIllustrationUrl;
 import 'reader_annotation_range.dart';
 import 'reading_activity.dart';
 import 'reading_moments.dart';
+import 'comic_detection.dart'
+    show
+        comicModePreferencePrefix,
+        comicThresholdsPreferenceKey,
+        encodeComicModePreference;
+import 'comic_reader_preferences.dart' show comicReaderPreferencesKey;
 export 'reading_entry.dart';
 
 enum ReadingJumpReminderScope { book, chapter }
@@ -2346,6 +2352,22 @@ class LibraryState extends ChangeNotifier {
     return result;
   }
 
+  /// Marks written by the comic reader: image marks anchored to a page
+  /// paragraph without a text offset.
+  static bool _isComicPageMark(
+    ReaderBookmark mark,
+    ReadingPosition position,
+    int paragraph,
+  ) =>
+      mark.isImage &&
+      !mark.isUnderline &&
+      mark.annotation.isEmpty &&
+      mark.category.isEmpty &&
+      mark.position.textOffset == null &&
+      mark.position.chapterId == position.chapterId &&
+      mark.position.paragraphIndex == paragraph &&
+      mark.quote.isEmpty;
+
   Future<ReaderBookmark?> addBookmark({
     required Novel novel,
     required ReadingPosition position,
@@ -2365,6 +2387,7 @@ class LibraryState extends ChangeNotifier {
     final index = chapterForPosition(novel, position);
     final excerpt = quote.trim();
     final image = imageUrl.trim();
+    final paragraphIndex = image.isEmpty ? null : position.paragraphIndex;
     if (excerpt.length > 12000) {
       throw const FormatException('摘录过长，请选择不超过 12000 字的内容');
     }
@@ -2387,20 +2410,41 @@ class LibraryState extends ChangeNotifier {
     ReaderBookmark? result;
     await _queuePositionWrite(() async {
       final marks = _bookmarks[novel.id] ?? const <ReaderBookmark>[];
-      for (final mark in marks) {
-        if (!mark.isUnderline &&
-            mark.quote == excerpt &&
-            mark.imageUrl == image &&
-            chapterForPosition(novel, mark.position) == index &&
-            (excerpt.isEmpty ||
-                mark.position.paragraphIndex == position.paragraphIndex &&
-                    mark.position.textOffset == position.textOffset) &&
-            (mark.position.offset - position.offset).abs() < 12 &&
-            (mark.position.fontSize - position.fontSize).abs() < .01 &&
-            (mark.position.lineHeight - position.lineHeight).abs() < .01 &&
-            (mark.position.width - position.width).abs() < 1) {
-          result = mark;
+      // Only comic page marks carry a paragraph anchor without a text offset;
+      // novel illustration bookmarks keep the legacy dedup path below.
+      final comicPage =
+          image.isNotEmpty &&
+          paragraphIndex != null &&
+          position.textOffset == null;
+      if (comicPage && excerpt.isEmpty) {
+        final existing = marks
+            .where(
+              (mark) =>
+                  mark.imageUrl == image &&
+                  _isComicPageMark(mark, position, paragraphIndex),
+            )
+            .firstOrNull;
+        if (existing != null) {
+          result = existing;
           return;
+        }
+      }
+      if (!comicPage || excerpt.isNotEmpty) {
+        for (final mark in marks) {
+          if (!mark.isUnderline &&
+              mark.quote == excerpt &&
+              mark.imageUrl == image &&
+              chapterForPosition(novel, mark.position) == index &&
+              (excerpt.isEmpty ||
+                  mark.position.paragraphIndex == position.paragraphIndex &&
+                      mark.position.textOffset == position.textOffset) &&
+              (mark.position.offset - position.offset).abs() < 12 &&
+              (mark.position.fontSize - position.fontSize).abs() < .01 &&
+              (mark.position.lineHeight - position.lineHeight).abs() < .01 &&
+              (mark.position.width - position.width).abs() < 1) {
+            result = mark;
+            return;
+          }
         }
       }
       if (marks.length >= 1000) {
@@ -2427,6 +2471,46 @@ class LibraryState extends ChangeNotifier {
       result = mark;
     });
     return result;
+  }
+
+  Future<void> setBookmarkQuote(int novelId, String id, String quote) async {
+    quote = quote.trim();
+    if (quote.length > 12000) {
+      throw const FormatException('标记名称过长');
+    }
+    if (_restoreBarrier case final barrier?) {
+      return barrier.future.then((_) => setBookmarkQuote(novelId, id, quote));
+    }
+    return _queuePositionWrite(() async {
+      final marks = _bookmarks[novelId] ?? const <ReaderBookmark>[];
+      final previous = marks.where((mark) => mark.id == id).firstOrNull;
+      if (previous == null) throw const FormatException('这条书签已被移除');
+      if (previous.quote == quote) return;
+      // Only the label changes: identity, coordinates and annotation stay.
+      final next = [
+        for (final mark in marks)
+          mark.id == id
+              ? ReaderBookmark(
+                  id: mark.id,
+                  chapterTitle: mark.chapterTitle,
+                  position: mark.position,
+                  quote: quote,
+                  imageUrl: mark.imageUrl,
+                  category: mark.category,
+                  categoryAt: mark.categoryAt,
+                  underlineRanges: mark.underlineRanges,
+                  annotation: mark.annotation,
+                  rangeUpdatedAt: mark.rangeUpdatedAt,
+                  createdAt: mark.createdAt,
+                  createdOffsetMinutes: mark.createdOffsetMinutes,
+                )
+              : mark,
+      ];
+      await _writeBookmarks(novelId, next);
+      _bookmarks[novelId] = next;
+      _updateUnderlineIndex(novelId);
+      if (!_disposed) _bookmarkChanges.notifyListeners();
+    });
   }
 
   Future<void> removeBookmark(int novelId, String id) {
@@ -3804,6 +3888,14 @@ class LibraryState extends ChangeNotifier {
     ],
     'combinedShelf': _combinedShelf,
     'localTxtEncoding': organization.encoding,
+    if (_prefs.containsKey(comicThresholdsPreferenceKey))
+      comicThresholdsPreferenceKey: organization.comicThresholds.encode(),
+    if (_prefs.containsKey(comicReaderPreferencesKey))
+      comicReaderPreferencesKey: organization.comicReaderPreferences.encode(),
+    for (final entry in organization.comicModeOverrides.entries)
+      '$comicModePreferencePrefix${entry.key}': encodeComicModePreference(
+        entry.value,
+      ),
     if (_prefs.containsKey(LocalImportOptions.preferenceKey))
       LocalImportOptions.preferenceKey: organization.importOptions.encode(),
     for (final entry in _added.entries) 'shelf_added_${entry.key}': entry.value,
@@ -3920,6 +4012,8 @@ class LibraryState extends ChangeNotifier {
               );
               changed[key] = entry.value;
             }
+          } else if (key.startsWith(comicModePreferencePrefix)) {
+            if (importPreferences) changed[key] = entry.value;
           } else if (key.startsWith('book_merge_')) {
             changed[key] = {
               ...?_prefs.getStringList(key),
@@ -4123,6 +4217,9 @@ class LibraryState extends ChangeNotifier {
           _bookReaderStyles
             ..clear()
             ..addAll(bookStyles);
+          // Reload the cached comic settings after the restored records commit
+          // and notify listeners so pages bound to them refresh.
+          _organization?.loadComicPreferences(notify: true);
         }
         for (final entry in changed.entries.where(
           (entry) => entry.key.startsWith('illustration_layout_'),

@@ -112,6 +112,7 @@ extension LocalLinkedBooks on LocalBookStore {
 
         final access = textAccess;
         final ({List<NovelChapter> chapters, List<List<int>> ranges}) parsed;
+        late final ComicProfile parsedProfile;
         if (source.size > _singleBlockLinkedTextBytes &&
             access is LocalTextInputAccess &&
             supportsLinkedTextInput(source.encoding)) {
@@ -130,12 +131,16 @@ extension LocalLinkedBooks on LocalBookStore {
           );
           checkpoints.addAll(indexed.checkpoints);
           parsed = (chapters: indexed.chapters, ranges: indexed.ranges);
+          parsedProfile = indexed.profile;
         } else {
+          final builder = ComicProfileBuilder();
           parsed = await indexTextChapters(
             chunks(),
             name,
             options: options.effective,
+            onChapter: (_, paragraphs) => builder.addParagraphs(paragraphs),
           );
+          parsedProfile = builder.build();
         }
         final index = LocalTextIndex(source, checkpoints, parsed.ranges);
         LocalTextIndex.fromJson(index.toJson());
@@ -161,7 +166,19 @@ extension LocalLinkedBooks on LocalBookStore {
             'importOptions': options.effective.toJson(),
           'linkedText': index.toJson(),
         };
-        final record = jsonEncode({
+        final signature = _linkedComicSignature(
+          parsed.chapters,
+          metadata['linkedText'],
+        );
+        var stored = signature != null
+            ? _StoredComicProfile(
+                revision: _comicSourceRevision(metadata),
+                chapterCount: parsed.chapters.length,
+                chapterSignature: signature,
+                profile: parsedProfile,
+              )
+            : null;
+        Map<String, Object?> recordMap() => {
           'version': 1,
           'novel': novel.toSnapshot(),
           'source': metadata,
@@ -174,7 +191,13 @@ extension LocalLinkedBooks on LocalBookStore {
                 'volumeTitle': c.volumeTitle,
               },
           ],
-        });
+          if (stored != null) 'comicProfile': stored.toJson(),
+        };
+        var record = jsonEncode(recordMap());
+        if (utf8.encode(record).length > 4 * 1024 * 1024 && stored != null) {
+          stored = null;
+          record = jsonEncode(recordMap());
+        }
         if (utf8.encode(record).length > 4 * 1024 * 1024) {
           throw const FormatException('书籍目录过大，请拆分原书后导入');
         }
@@ -190,6 +213,12 @@ extension LocalLinkedBooks on LocalBookStore {
         }
         _books[id] = novel;
         _sources[id] = metadata;
+        _comicProfiles.remove(id);
+        if (stored != null) {
+          _storedComicProfiles[id] = stored;
+        } else {
+          _storedComicProfiles.remove(id);
+        }
         _linkedIndices[id] = index;
         await _refreshSeries(originals: {id});
         if (!_disposed) notifyListeners();
@@ -235,6 +264,7 @@ extension LocalLinkedBooks on LocalBookStore {
     }
     _sources[id] = source;
     if (changed != null) _books[id] = changed;
+    _comicProfiles.remove(id);
     _linkedIndices.remove(id);
     LocalBookMedia.evict(id);
     if (!_disposed) notifyListeners();

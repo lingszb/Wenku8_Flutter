@@ -21,6 +21,7 @@ import 'book_documents.dart';
 import 'book_sync.dart';
 import 'catalog.dart';
 import 'cloud_sources.dart';
+import 'comic_ui.dart';
 import 'dock_layout.dart';
 import 'glass_choices.dart';
 import 'library_state.dart';
@@ -198,6 +199,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     widget.state.shelfViewChanges,
   ]);
   Listenable? _viewChanges;
+  ComicProfileCache? _comicProfiles;
   List<Novel>? _visibleBooks;
   String? _visibleQuery;
   List<Novel>? _membershipBooks;
@@ -278,6 +280,15 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
       )) {
         return false;
       }
+      if (!_contentFilter(organization).matches(
+        comicLibraryResolved(
+          book.id,
+          organization: organization,
+          cache: _comicProfiles,
+        ),
+      )) {
+        return false;
+      }
       return switch (preferences.readingFilter) {
         'recent' => widget.state.hasRead(book.id),
         'unread' => !widget.state.hasRead(book.id),
@@ -354,8 +365,48 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
             _ => true,
           },
         )
+        .where(
+          (book) => _contentFilter(organization).matches(
+            comicLibraryResolved(
+              book.id,
+              organization: organization,
+              cache: _comicProfiles,
+            ),
+          ),
+        )
         .toList(growable: false);
   }
+
+  ComicContentFilter _contentFilter(LocalLibraryPreferences organization) =>
+      ComicContentFilter.parse(organization.contentFilter);
+
+  /// Resolves the auto profiles needed by the active content filter. Results
+  /// arrive through [ComicProfileCache] listeners, which invalidate the
+  /// cached list and rebuild once; nothing is scanned inside `build()`.
+  void _primeComicProfiles(
+    LocalLibraryPreferences organization,
+    ComicContentFilter filter,
+  ) {
+    final cache = _comicProfiles;
+    if (cache == null || filter == ComicContentFilter.all) return;
+    for (final book in _localMembership()) {
+      if (organization.comicModeOverride(book.id) != ComicModeOverride.auto) {
+        continue;
+      }
+      // peek() is a no-op for cached and in-flight ids, so repeated builds
+      // never start duplicate scans.
+      cache.peek(book.id);
+    }
+  }
+
+  Widget _comicBadge(Novel book, {bool listen = true, bool shelf = false}) =>
+      ComicLibraryBadge(
+        bookId: book.id,
+        organization: _organization!,
+        cache: _comicProfiles,
+        listen: listen,
+        shelf: shelf,
+      );
 
   @override
   void initState() {
@@ -464,8 +515,17 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
         _organization?.removeListener(_invalidateBooks);
         organization.addListener(_invalidateBooks);
       }
+      if (_comicProfiles == null) {
+        final cache = ComicProfileCache(widget.books);
+        cache.addListener(_invalidateBooks);
+        _comicProfiles = cache;
+      }
       _organization = organization;
-      _viewChanges = Listenable.merge([_bookChanges, organization]);
+      _viewChanges = Listenable.merge([
+        _bookChanges,
+        organization,
+        _comicProfiles!,
+      ]);
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
       final sync = BookSync(
@@ -719,18 +779,35 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
       animation: _organization!,
       builder: (context, _) => SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-        child: BookShelfContentOptions(
-          value: _organization!.shelfContent,
-          categoryOptions: _shelfCategoryOptions(_organization!),
-          sortOptions: const {
-            BookShelfContentSort.original: '原始顺序',
-            BookShelfContentSort.recentRead: '最近阅读',
-            BookShelfContentSort.recentAdded: '最近导入',
-            BookShelfContentSort.title: '书名',
-          },
-          reduceMotion: widget.state.reduceMotion,
-          onChanged: (value) =>
-              _save(() => _organization!.setShelfContent(value)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            BookShelfContentOptions(
+              value: _organization!.shelfContent,
+              categoryOptions: _shelfCategoryOptions(_organization!),
+              sortOptions: const {
+                BookShelfContentSort.original: '原始顺序',
+                BookShelfContentSort.recentRead: '最近阅读',
+                BookShelfContentSort.recentAdded: '最近导入',
+                BookShelfContentSort.title: '书名',
+              },
+              reduceMotion: widget.state.reduceMotion,
+              onChanged: (value) =>
+                  _save(() => _organization!.setShelfContent(value)),
+            ),
+            const SizedBox(height: 12),
+            Divider(height: 1, color: Theme.of(context).dividerColor),
+            const SizedBox(height: 8),
+            GlassChoiceGroup<String>(
+              name: 'local-content-filter',
+              label: '内容类型',
+              value: _contentFilter(_organization!).value,
+              options: const {'all': '全部', 'comic': '漫画', 'novel': '小说'},
+              onChanged: (value) =>
+                  _save(() => _organization!.setContentFilter(value)),
+            ),
+          ],
         ),
       ),
     ),
@@ -776,7 +853,12 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
       category: category,
       count: count,
       loading: organization == null,
-      activeFilters: organization?.readingFilter == 'all' ? 0 : 1,
+      activeFilters:
+          (organization?.readingFilter == 'all' ? 0 : 1) +
+          (organization != null &&
+                  _contentFilter(organization) != ComicContentFilter.all
+              ? 1
+              : 0),
       onCategory: organization == null ? null : _categories,
       onOptions: organization == null ? null : _filters,
       onView: organization == null ? null : () => _display(),
@@ -835,6 +917,8 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
             ),
           ),
           onReading: (v) => _save(() => organization.setReadingFilter(v)),
+          content: _contentFilter(organization).value,
+          onContent: (v) => _save(() => organization.setContentFilter(v)),
           onSort: (v) => _save(
             () => organization.setSort(LocalLibrarySort.values.byName(v)),
           ),
@@ -880,6 +964,8 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     _importer.dispose();
     _bookChanges.removeListener(_invalidateBooks);
     _organization?.removeListener(_invalidateBooks);
+    _comicProfiles?.removeListener(_invalidateBooks);
+    _comicProfiles?.dispose();
     if (widget.cloudSettings == null) _cloudSources.dispose();
     _search.dispose();
     _gridViewport.dispose();
@@ -990,6 +1076,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
               novel: book,
               progress: _recentProgress(book),
               progressValue: _progressValue(book),
+              comicBadge: _organization == null ? null : _comicBadge(book),
               onTap: () => _readNow(book),
             ),
           ),
@@ -1024,6 +1111,12 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
               child: ActiveListenableBuilder(
                 listenable: _viewChanges ?? _bookChanges,
                 builder: (context) {
+                  final contentFilter = organization == null
+                      ? ComicContentFilter.all
+                      : _contentFilter(organization);
+                  if (organization != null) {
+                    _primeComicProfiles(organization, contentFilter);
+                  }
                   final books = _filteredBooks(organization);
                   final featured = organization?.viewMode.hasShelf == true
                       ? _featuredBooks(organization, books)
@@ -1042,6 +1135,8 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                     generation: (
                       organization?.selected,
                       organization?.readingFilter,
+                      organization?.contentFilter,
+                      organization?.comicThresholds,
                       organization?.sort,
                       organization?.shelfContent.record,
                       _search.text,
@@ -1194,6 +1289,8 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                                 library: widget.state,
                                 showProgressBar: organization.showProgressBar,
                                 seriesLabel: _seriesLabel,
+                                badgeBuilder: (book) =>
+                                    _comicBadge(book, shelf: true),
                                 entry: widget.showcase
                                     ? ReadingEntry.shelf
                                     : ReadingEntry.local,
@@ -1242,6 +1339,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                                           progress: _gridProgress(book),
                                           progressValue: _progressValue(book),
                                           seriesLabel: _seriesLabel(book),
+                                          comicBadge: _comicBadge(book),
                                           trailing: widget.showcase
                                               ? const SizedBox.shrink()
                                               : GlassIconButton.custom(
@@ -1261,6 +1359,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                                           progress: _gridProgress(book),
                                           progressValue: _progressValue(book),
                                           seriesLabel: _seriesLabel(book),
+                                          comicBadge: _comicBadge(book),
                                           coverHeroTag: tag,
                                           onTap: () => _open(book, tag),
                                           trailing: widget.showcase

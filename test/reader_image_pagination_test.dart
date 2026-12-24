@@ -110,8 +110,10 @@ void main() {
       expect(edge, lessThanOrEqualTo(right + .001));
       if (i == 80) expect(edge, greaterThan(1));
       right = edge;
-      expect(page.front.indices.length + page.back.indices.length,
-          lessThanOrEqualTo(25 * 6));
+      expect(
+        page.front.indices.length + page.back.indices.length,
+        lessThanOrEqualTo(25 * 6),
+      );
     }
     expect(right, closeTo(0, .001));
     expect(at(1).lift, 0);
@@ -254,56 +256,76 @@ void main() {
     PaintingBinding.instance.imageCache.clear();
   });
 
-  testWidgets('comic warmup reads the visible page first and pairs neighbours', (
-    tester,
-  ) async {
-    final bytes = await _pixels(tester);
-    final root = LocalBookMedia.root;
-    final single = LocalBookMedia.externalImage;
-    final batch = LocalBookMedia.externalImages;
-    final headers = LocalBookMedia.externalDimensions;
-    final warnings = LocalBookMedia.importWarnings;
-    final cache = ReaderIllustrationCache();
-    addTearDown(() {
-      LocalBookMedia.root = root;
-      LocalBookMedia.externalImage = single;
-      LocalBookMedia.externalImages = batch;
-      LocalBookMedia.externalDimensions = headers;
-      LocalBookMedia.importWarnings = warnings;
-      cache.clearMemory();
-      PaintingBinding.instance.imageCache.clear();
-    });
-    LocalBookMedia.root = Directory('.tmp/verification/comic-unused');
-    final calls = <List<String>>[];
-    LocalBookMedia.externalImage = (_, name) async {
-      calls.add([name]);
-      return bytes;
-    };
-    LocalBookMedia.externalImages = (_, names) async {
-      calls.add(names);
-      return {
-        for (final name in names)
-          name: LocalBookImageResult.success(Uint8List.fromList(bytes)),
+  testWidgets(
+    'comic warmup reads the visible page first and pairs neighbours',
+    (tester) async {
+      final bytes = await _pixels(tester);
+      final root = LocalBookMedia.root;
+      final single = LocalBookMedia.externalImage;
+      final batch = LocalBookMedia.externalImages;
+      final headers = LocalBookMedia.externalDimensions;
+      final warnings = LocalBookMedia.importWarnings;
+      final cache = ReaderIllustrationCache();
+      addTearDown(() {
+        LocalBookMedia.root = root;
+        LocalBookMedia.externalImage = single;
+        LocalBookMedia.externalImages = batch;
+        LocalBookMedia.externalDimensions = headers;
+        LocalBookMedia.importWarnings = warnings;
+        cache.clearMemory();
+        PaintingBinding.instance.imageCache.clear();
+      });
+      LocalBookMedia.root = Directory('.tmp/verification/comic-unused');
+      final calls = <List<String>>[];
+      LocalBookMedia.externalImage = (_, name) async {
+        calls.add([name]);
+        return bytes;
       };
-    };
-    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
-    final context = tester.element(find.byType(ScaffoldMessenger));
-    await tester.runAsync(() async {
-      for (var i = 0; i < 2; i++) {
-        await cache.prefetch(
-          const [_first, _second, 'wenku-local://1610612736/img-3.jpg'],
+      LocalBookMedia.externalImages = (_, names) async {
+        calls.add(names);
+        return {
+          for (final name in names)
+            name: LocalBookImageResult.success(Uint8List.fromList(bytes)),
+        };
+      };
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      final context = tester.element(find.byType(ScaffoldMessenger));
+      await tester.runAsync(() async {
+        for (var i = 0; i < 2; i++) {
+          await cache.prefetch(
+            const [_first, _second, 'wenku-local://1610612736/img-3.jpg'],
+            context: context,
+            available: const Size(400, 800),
+            current: () => true,
+          );
+        }
+      });
+      expect(calls, [
+        ['img-1.jpg'],
+        ['img-2.jpg', 'img-3.jpg'],
+      ]);
+      expect(cache.encodedBytes, lessThanOrEqualTo(cache.maxBytes));
+      cache.clearMemory();
+      calls.clear();
+      await tester.runAsync(
+        () => cache.prefetch(
+          const [_first, _second],
           context: context,
           available: const Size(400, 800),
           current: () => true,
-        );
-      }
-    });
-    expect(calls, [
-      ['img-1.jpg'],
-      ['img-2.jpg', 'img-3.jpg'],
-    ]);
-    expect(cache.encodedBytes, lessThanOrEqualTo(cache.maxBytes));
-  });
+          comicWidth: (_) => null,
+        ),
+      );
+      expect(calls, [
+        ['img-1.jpg', 'img-2.jpg'],
+      ]);
+      expect(cache.comicSizeOf(_first), const Size(20, 30));
+      expect(cache.comicSizeOf(_second), const Size(20, 30));
+      cache.evict(_first);
+      expect(cache.comicSizeOf(_first), isNull);
+      expect(cache.encodedBytes, lessThanOrEqualTo(cache.maxBytes));
+    },
+  );
 
   testWidgets('page turns and resume warm the current spread first', (
     tester,

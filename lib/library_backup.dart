@@ -27,6 +27,8 @@ import 'reader_underline.dart';
 import 'reader_content.dart' show validReaderIllustrationUrl;
 import 'reading_activity.dart';
 import 'reading_moments.dart';
+import 'comic_detection.dart';
+import 'comic_reader_preferences.dart';
 
 final backupPreferenceKeys = <String>{
   'theme',
@@ -72,6 +74,8 @@ final backupPreferenceKeys = <String>{
   'combinedShelf',
   'localTxtEncoding',
   LocalImportOptions.preferenceKey,
+  comicThresholdsPreferenceKey,
+  comicReaderPreferencesKey,
   PerformancePreferences.modeKey,
   ...VisualOption.values.map((option) => option.key),
   ...PerformanceEffect.values.map((effect) => effect.preferenceKey),
@@ -86,7 +90,7 @@ const _listKeys = {
 };
 const restoreJournalKey = 'library_restore_journal';
 final _recordKey = RegExp(
-  r'^(chapter|shelf_added|novel_meta|reading_position|reader_bookmarks|book_merge|illustration_layout|reader_style)_([1-9][0-9]{0,9})$',
+  r'^(chapter|shelf_added|novel_meta|reading_position|reader_bookmarks|book_merge|illustration_layout|reader_style|comic_mode)_([1-9][0-9]{0,9})$',
 );
 
 bool isLibraryRecordKey(String key) =>
@@ -300,6 +304,9 @@ Map<String, Object> _validateRecords(Map<String, dynamic> input) {
         'readerTypeface' => validFontChoice(value, follow: true),
         'localTxtEncoding' => localTextEncodingOptions.containsKey(value),
         LocalImportOptions.preferenceKey => _validLocalImportOptions(value),
+        comicThresholdsPreferenceKey =>
+          value is String && ComicDetectionThresholds.tryParse(value) != null,
+        comicReaderPreferencesKey => _validComicReaderPreferences(value),
         'readerFontSize' => _number(
           value,
           minimumReaderFontSize,
@@ -354,6 +361,13 @@ Map<String, Object> _validateRecords(Map<String, dynamic> input) {
         if (record is! Map<String, dynamic>) {
           throw const FormatException('书籍信息格式有误');
         }
+        if (record['prePaginated'] != null && record['prePaginated'] is! bool) {
+          throw const FormatException('书籍版式信息格式有误');
+        }
+        if (record['pageDirection'] != null &&
+            !['rtl', 'ltr'].contains(record['pageDirection'])) {
+          throw const FormatException('书籍版式信息格式有误');
+        }
         for (final field in [
           'title',
           'author',
@@ -396,6 +410,11 @@ Map<String, Object> _validateRecords(Map<String, dynamic> input) {
           throw const FormatException('本书排版格式有误');
         }
         output[key] = jsonEncode(ReaderBookStyle.fromJson(record).toJson());
+      } else if (key.startsWith('comic_mode_')) {
+        if (!const ['comic', 'novel'].contains(record)) {
+          throw const FormatException('漫画阅读方式格式有误');
+        }
+        output[key] = jsonEncode(record);
       } else if (key.startsWith('reading_position_')) {
         _validatePosition(record);
         output[key] = jsonEncode(record);
@@ -485,6 +504,18 @@ bool _validLocalImportOptions(Object? value) {
   } on FormatException {
     return false;
   }
+}
+
+bool _validComicReaderPreferences(Object? value) {
+  if (value is! String) return false;
+  final record = jsonDecode(value);
+  if (record is! Map<String, dynamic> || record.isEmpty) return false;
+  // Accept partial legacy records, but never silently default corrupt fields.
+  final canonical = ComicReaderPreferences.fromJson(record).toJson();
+  return record.entries.every(
+    (entry) =>
+        canonical.containsKey(entry.key) && canonical[entry.key] == entry.value,
+  );
 }
 
 bool _validReaderPreferences(Object? value) {
