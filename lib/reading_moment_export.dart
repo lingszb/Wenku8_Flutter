@@ -6,9 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import 'reading_moment_content.dart';
-import 'reading_artwork.dart';
-import 'reading_keepsake_theme.dart';
-import 'reading_visual_theme.dart';
 
 /// Renders the complete artwork independently of popup size and scroll position.
 /// A compact popup is only a view of this immutable event, not the export canvas.
@@ -26,19 +23,9 @@ Future<Uint8List> renderReadingMomentPresentationPng(
     if (failure != null && !optional) throw failure!;
   }
 
-  final artwork =
-      presentation.artwork ??
-      await loadReadingArtwork(
-        readingKeepsakeArt(
-          presentation.theme,
-          recordedAt: presentation.moment.earnedAt,
-          portrait: presentation.theme == ReadingVisualTheme.shelf,
-        ),
-        bundle: DefaultAssetBundle.of(context),
-      );
-  if (!context.mounted) throw StateError('纪念弹窗已关闭');
+  final artwork = presentation.artwork;
   await Future.wait([
-    warm(MemoryImage(artwork.bytes)),
+    if (artwork != null) warm(MemoryImage(artwork.bytes)),
     if (presentation.showBookDetails && presentation.coverBytes != null)
       // The on-screen cover already hides undecodable optional bytes. Keep
       // that same decision during export without suppressing layout failures.
@@ -48,12 +35,15 @@ Future<Uint8List> renderReadingMomentPresentationPng(
 
   return renderReadingCardPng(
     context,
-    ReadingMomentContent(presentation: presentation.withArtwork(artwork)),
+    ReadingMomentContent(presentation: presentation),
   );
 }
 
 /// Share a bounded offscreen renderer across moments and reading reports.
-Future<Uint8List> renderReadingCardPng(BuildContext context, Widget card) async {
+Future<Uint8List> renderReadingCardPng(
+  BuildContext context,
+  Widget card,
+) async {
   const canvas = Size(386, 8192);
   final theme = Theme.of(context);
   final media = MediaQuery.of(context).copyWith(
@@ -97,10 +87,7 @@ Future<Uint8List> renderReadingCardPng(BuildContext context, Widget card) async 
               color: Colors.transparent,
               child: DefaultTextStyle(
                 style: theme.textTheme.bodyMedium!,
-                child: SizedBox(
-                  width: canvas.width,
-                  child: card,
-                ),
+                child: SizedBox(width: canvas.width, child: card),
               ),
             ),
           ),

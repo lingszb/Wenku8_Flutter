@@ -58,5 +58,5 @@ TXT / EPUB 目录解析、图片尺寸样式与同步归档使用 `archive`（MI
 
 - 阅读图片使用 Barlow Condensed 与重命名的 Reading Serif Display 标题子集（源自 Noto Serif SC），遵循 SIL OFL 1.1；原版权与完整许可在 assets/fonts/，用户正文仍使用完整字体。
 - 词典解析使用锁定版本的 dict_reader 与 blockchain_utils；中文分词使用 dart_jieba，词典资源与原许可在 assets/tokenizer/ 和 assets/licenses/dart-jieba.txt。依赖许可随 Flutter 许可集合提供。
-- 报告和小组件插画使用本项目制作的资源，位于 assets/report/、assets/reading_art/ 及各平台资源目录。参考作品的排版方法不代表使用其角色、标志或原画。
+- 四季插画由本项目使用 Flutter Canvas 和 Android VectorDrawable 绘制，详见 [四季背景维护](SEASONAL_ART.md)。参考作品的排版方法不代表使用其角色、标志或原画。
 - 本次源码整理移除上游测试与样例，保留运行库、构建依赖和原许可；libmobi 的非应用测试构建入口作相应精简。

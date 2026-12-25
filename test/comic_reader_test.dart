@@ -866,6 +866,13 @@ void main() {
           501,
         ]);
         expect(reads, isEmpty);
+        final resumed = await store.openComicPageCache(
+          fixture.bookId,
+          priorityChapterId: 501,
+        );
+        expect(resumed.remaining, isNull);
+        expect(resumed.pages.keys.toSet(), {0, 1, 2});
+        expect(resumed.pages[1], same(opened.pages[1]));
         // Reopening again should retain all the validated chapters.
         final cached = await store.readComicPageCache(fixture.bookId);
         expect(cached.keys.toSet(), {0, 1, 2});
@@ -1020,6 +1027,119 @@ void main() {
       expect(after.keys.toSet(), {0, 1, 2});
       expect(after[1]!.single.url, _localUrl(51));
     });
+
+    test(
+      'streams multi-chunk journal, picks latest valid target entry and skips corrupt lines',
+      () async {
+        // Enough chapters/URLs to cross multiple 64 KiB read chunks.
+        final chapterCount = 120;
+        final fixture = await _comicCacheFixture(chapterCount: chapterCount);
+        addTearDown(() async {
+          if (await fixture.root.exists()) {
+            await fixture.root.delete(recursive: true);
+          }
+        });
+        LocalBookStore? store = LocalBookStore(fixture.root);
+        addTearDown(() => store?.dispose());
+        await store.load();
+        final expected = <int, List<ComicReaderPage>>{
+          for (var i = 0; i < chapterCount; i++)
+            i: [
+              for (var p = 0; p < 25; p++)
+                ComicReaderPage(
+                  url: _localUrl(i * 100 + p + 1),
+                  chapterIndex: i,
+                  chapterId: 500 + i,
+                  paragraph: p * 2,
+                ),
+            ],
+        };
+        await store.writeComicPageChapters(fixture.bookId, expected);
+        final cacheFile = File(
+          '${fixture.root.path}/${fixture.bookId}/comic-pages.jsonl',
+        );
+        final originalBytes = await cacheFile.readAsBytes();
+        expect(
+          originalBytes.length,
+          greaterThan(128 * 1024),
+          reason: 'journal should span multiple 64 KiB streaming chunks',
+        );
+        // Append a valid newer entry for chapter 10 followed by a corrupt JSON
+        // line for chapter 10 and invalid UTF-8 bytes inside the journal body.
+        final book = store.book(fixture.bookId)!;
+        final ch10File = File(
+          '${fixture.root.path}/${fixture.bookId}/c510.txt',
+        );
+        final ch10Stat = await ch10File.stat();
+        final ch10Stamp =
+            'p:${ch10Stat.size}:${ch10Stat.modified.microsecondsSinceEpoch}';
+        final updatedUrl = _localUrl(999999);
+        final updatedLine = jsonEncode({
+          'i': 10,
+          'id': book.chapters[10].id,
+          's': ch10Stamp,
+          'p': [
+            [0, updatedUrl],
+          ],
+        });
+        await cacheFile.writeAsBytes([
+          ...originalBytes,
+          ...utf8.encode('$updatedLine\n'),
+          ...utf8.encode('{"i":10,"id":510,"s":"broken\n'),
+          0xff,
+          0xfe,
+          0x0a,
+        ], flush: true);
+
+        store.dispose();
+        store = LocalBookStore(fixture.root);
+        await store.load();
+        final opened = await store.openComicPageCache(
+          fixture.bookId,
+          priorityChapterId: 510,
+        );
+        expect(opened.pages.keys, [10]);
+        expect(opened.pages[10]!.single.url, updatedUrl);
+        final rest = await opened.remaining!;
+        expect(rest.length, chapterCount - 1);
+        expect(rest.containsKey(10), isFalse);
+        expect(rest[0]!.length, 25);
+        expect(rest[chapterCount - 1]!.last.url, _localUrl(11925));
+
+        // One journal row spans several chunks, including a final row
+        // without a newline. A later non-target row must not mask it.
+        final longRow = jsonEncode({
+          'i': 10,
+          'id': 510,
+          's': ch10Stamp,
+          'p': [
+            for (var i = 0; i < 5000; i++) [i, _localUrl(i)],
+          ],
+        });
+        await cacheFile.writeAsString(
+          '\n$longRow\n${" " * 140000}{}',
+          mode: FileMode.append,
+          flush: true,
+        );
+        store.dispose();
+        store = LocalBookStore(fixture.root);
+        await store.load();
+        final longRead = await store.openComicPageCache(
+          fixture.bookId,
+          priorityChapterId: 510,
+        );
+        expect(longRead.pages[10]!.length, 5000);
+        expect(longRead.pages[10]!.last.url, _localUrl(4999));
+        expect((await longRead.remaining!).length, chapterCount - 1);
+
+        // Corrupt UTF-8 header must discard the cache safely.
+        await cacheFile.writeAsBytes([0xff, 0xfe, 0x0a], flush: true);
+        store.dispose();
+        store = LocalBookStore(fixture.root);
+        await store.load();
+        expect(await store.readComicPageCache(fixture.bookId), isEmpty);
+      },
+    );
   });
 
   group('ComicReaderPreferences', () {
@@ -1545,9 +1665,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(changes.last.backgroundColor, ComicBackgroundColor.milk);
-      await tester.tap(
-        find.byKey(const ValueKey('comic-reader-tap-zones-true')),
-      );
+      final invert = find.byKey(const ValueKey('comic-reader-tap-zones-true'));
+      await tester.ensureVisible(invert);
+      await tester.pumpAndSettle();
+      await tester.tap(invert);
       await tester.pumpAndSettle();
       expect(changes.last.invertTapZones, isTrue);
       await tester.tapAt(const Offset(8, 8));
@@ -1698,6 +1819,7 @@ void main() {
       bool omnibus = false,
       bool cachePages = false,
       Map<int, List<ComicReaderPage>>? pageCache,
+      Future<Map<int, List<ComicReaderPage>>>? validation,
     }) async {
       SharedPreferences.setMockInitialValues({});
       final raw = await SharedPreferences.getInstance();
@@ -1707,6 +1829,7 @@ void main() {
       store.chapterGates = chapterGates ?? const {};
       store.omnibus = omnibus;
       store.usePageCache = cachePages;
+      store.validation = validation;
       if (pageCache != null) store.cachedPages.addAll(pageCache);
       addTearDown(store.dispose);
       final cacheRoot = Directory('.tmp/verification')
@@ -2266,6 +2389,45 @@ void main() {
       },
     );
 
+    testWidgets('validating an indexed comic never flashes the chapter hint', (
+      tester,
+    ) async {
+      final check = Completer<Map<int, List<ComicReaderPage>>>();
+      List<ComicReaderPage> cached(int index) => [
+        ComicReaderPage(
+          url: _localUrl(index),
+          chapterIndex: index,
+          chapterId: 500 + index,
+          paragraph: 0,
+        ),
+      ];
+      await boot(
+        tester,
+        book: routingBook(List.generate(3, chapter)),
+        override: ComicModeOverride.comic,
+        cachePages: true,
+        pageCache: {0: cached(0)},
+        validation: check.future,
+        chapterGates: const {},
+      );
+      final hint = find.byKey(const ValueKey('comic-loading-hint'));
+      expect(find.byType(ComicReaderView), findsOneWidget);
+      expect(hint, findsNothing);
+      check.complete({1: cached(1), 2: cached(2)});
+      await tester.pump();
+      expect(hint, findsNothing);
+      await tester.pumpAndSettle();
+      expect(hint, findsNothing);
+      expect(store.readOrder, isEmpty);
+      expect(
+        tester
+            .widget<ComicReaderView>(find.byType(ComicReaderView))
+            .pages
+            .length,
+        3,
+      );
+    });
+
     testWidgets(
       'reopening uses the local page index without rereading chapters',
       (tester) async {
@@ -2594,6 +2756,7 @@ class _FakeLocalStore extends LocalBookStore {
   int activeReads = 0;
   int maxActiveReads = 0;
   bool usePageCache = false;
+  Future<Map<int, List<ComicReaderPage>>>? validation;
   final Map<int, List<ComicReaderPage>> cachedPages = {};
 
   @override
@@ -2628,7 +2791,7 @@ class _FakeLocalStore extends LocalBookStore {
     bool Function()? cancelled,
   }) async => (
     pages: await readComicPageCache(id, cancelled: cancelled),
-    remaining: null,
+    remaining: validation,
   );
 
   @override

@@ -2,6 +2,38 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show immutable;
 
+import 'reader_preferences.dart' show ReaderPageEffect, ReaderPageSpeed;
+
+export 'reader_preferences.dart' show ReaderPageEffect, ReaderPageSpeed;
+
+/// Page-turn effects offered to comic paged reading. The novel reader's
+/// paragraph-staggered motion has no comic equivalent and falls back to slide.
+const comicPageEffects = <ReaderPageEffect>[
+  ReaderPageEffect.none,
+  ReaderPageEffect.slide,
+  ReaderPageEffect.cover,
+  ReaderPageEffect.paper,
+  ReaderPageEffect.fade,
+];
+
+ReaderPageEffect _comicPageEffectFromJson(Object? value) {
+  if (value is String) {
+    for (final effect in comicPageEffects) {
+      if (effect.name == value) return effect;
+    }
+  }
+  return ReaderPageEffect.slide;
+}
+
+ReaderPageSpeed _comicPageSpeedFromJson(Object? value) {
+  if (value is String) {
+    for (final speed in ReaderPageSpeed.values) {
+      if (speed.name == value) return speed;
+    }
+  }
+  return ReaderPageSpeed.normal;
+}
+
 /// Page-turn direction of the comic reader.
 enum ComicReadingMode {
   rtl('从右向左'),
@@ -90,6 +122,8 @@ class ComicReaderPreferences {
     this.spreadMode = ComicSpreadMode.fit,
     this.cropBorders = false,
     this.loupeEnabled = true,
+    this.pageEffect = ReaderPageEffect.slide,
+    this.pageSpeed = ReaderPageSpeed.normal,
   });
 
   final ComicReadingMode mode;
@@ -99,6 +133,15 @@ class ComicReaderPreferences {
   final ComicSpreadMode spreadMode;
   final bool cropBorders;
   final bool loupeEnabled;
+  final ReaderPageEffect pageEffect;
+  final ReaderPageSpeed pageSpeed;
+
+  /// Effect actually used for comic paging. Staggered paragraph motion is a
+  /// novel-reader effect; persisted or constructed values fall back to slide.
+  ReaderPageEffect get effectivePageEffect =>
+      pageEffect == ReaderPageEffect.staggered
+      ? ReaderPageEffect.slide
+      : pageEffect;
 
   ComicReaderPreferences copyWith({
     ComicReadingMode? mode,
@@ -108,6 +151,8 @@ class ComicReaderPreferences {
     ComicSpreadMode? spreadMode,
     bool? cropBorders,
     bool? loupeEnabled,
+    ReaderPageEffect? pageEffect,
+    ReaderPageSpeed? pageSpeed,
   }) => ComicReaderPreferences(
     mode: mode ?? this.mode,
     backgroundColor: backgroundColor ?? this.backgroundColor,
@@ -116,6 +161,8 @@ class ComicReaderPreferences {
     spreadMode: spreadMode ?? this.spreadMode,
     cropBorders: cropBorders ?? this.cropBorders,
     loupeEnabled: loupeEnabled ?? this.loupeEnabled,
+    pageEffect: pageEffect ?? this.pageEffect,
+    pageSpeed: pageSpeed ?? this.pageSpeed,
   );
 
   Map<String, Object> toJson() => {
@@ -126,6 +173,8 @@ class ComicReaderPreferences {
     'spreadMode': spreadMode.name,
     'cropBorders': cropBorders,
     'loupeEnabled': loupeEnabled,
+    'pageEffect': pageEffect.name,
+    'pageSpeed': pageSpeed.name,
   };
 
   factory ComicReaderPreferences.fromJson(Object? value) {
@@ -141,6 +190,8 @@ class ComicReaderPreferences {
           ComicSpreadMode.parse(value['spreadMode']) ?? ComicSpreadMode.fit,
       cropBorders: value['cropBorders'] == true,
       loupeEnabled: value['loupeEnabled'] != false,
+      pageEffect: _comicPageEffectFromJson(value['pageEffect']),
+      pageSpeed: _comicPageSpeedFromJson(value['pageSpeed']),
     );
   }
 
@@ -164,7 +215,9 @@ class ComicReaderPreferences {
       other.invertTapZones == invertTapZones &&
       other.spreadMode == spreadMode &&
       other.cropBorders == cropBorders &&
-      other.loupeEnabled == loupeEnabled;
+      other.loupeEnabled == loupeEnabled &&
+      other.pageEffect == pageEffect &&
+      other.pageSpeed == pageSpeed;
 
   @override
   int get hashCode => Object.hash(
@@ -175,6 +228,8 @@ class ComicReaderPreferences {
     spreadMode,
     cropBorders,
     loupeEnabled,
+    pageEffect,
+    pageSpeed,
   );
 
   @override
@@ -182,5 +237,6 @@ class ComicReaderPreferences {
       'ComicReaderPreferences(mode: ${mode.name}, '
       'backgroundColor: ${backgroundColor.name}, imageFit: ${imageFit.name}, '
       'invertTapZones: $invertTapZones, spreadMode: ${spreadMode.name}, '
-      'cropBorders: $cropBorders, loupeEnabled: $loupeEnabled)';
+      'cropBorders: $cropBorders, loupeEnabled: $loupeEnabled, '
+      'pageEffect: ${pageEffect.name}, pageSpeed: ${pageSpeed.name})';
 }

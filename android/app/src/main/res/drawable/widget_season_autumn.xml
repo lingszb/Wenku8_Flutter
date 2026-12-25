@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="300dp" android:height="200dp"
+    android:viewportWidth="960" android:viewportHeight="640">
+    <path android:fillColor="#F2DFBC" android:pathData="M0,0H960V640H0Z" />
+    <path android:fillColor="#FFFFF0" android:pathData="M532,225a96,96 0,1 0,192,0a96,96 0,1 0,-192,0z" />
+    <path android:fillColor="#CC9168" android:pathData="M0,394Q153,292 320,365L502,243 638,345Q795,220 960,300V640H0Z" />
+    <path android:fillColor="#8F4F42" android:pathData="M0,325C222,281 445,530 697,398Q828,328 960,365V640H0Z" />
+    <path android:fillColor="#F2DFBC" android:pathData="M0,493Q236,430 485,486Q726,544 960,467V640H0Z" />
+    <path android:fillColor="#FFFFF0" android:pathData="M612,520h32v4h-32zM564,531h128v4h-128zM554,542h148v4h-148zM582,553h92v4h-92zM576,564h104v4h-104zM608,575h40v4h-40zM606,586h44v4h-44zM570,597h116v4h-116z" />
+    <path android:fillColor="#8F4F42" android:pathData="M960,60Q835,125 710,112Q818,142 960,84Z" />
+    <path android:fillColor="#FFFFF0" android:pathData="M702,90q2,-21 27,-19q-6,20 -27,19zM820,95q2,-21 27,-19q-6,20 -27,19zM748,125q2,-21 27,-19q-6,20 -27,19zM734,139q2,-21 27,-19q-6,20 -27,19zM778,138q2,-21 27,-19q-6,20 -27,19zM880,122q2,-21 27,-19q-6,20 -27,19zM792,130q2,-21 27,-19q-6,20 -27,19zM762,122q2,-21 27,-19q-6,20 -27,19zM790,100q2,-21 27,-19q-6,20 -27,19zM876,62q2,-21 27,-19q-6,20 -27,19z" />
+    <path android:fillColor="#CC9168" android:pathData="M790,130q2,-21 27,-19q-6,20 -27,19zM912,118q2,-21 27,-19q-6,20 -27,19zM762,88q2,-21 27,-19q-6,20 -27,19zM738,98q2,-21 27,-19q-6,20 -27,19zM792,100q2,-21 27,-19q-6,20 -27,19zM870,91q2,-21 27,-19q-6,20 -27,19zM880,96q2,-21 27,-19q-6,20 -27,19zM812,108q2,-21 27,-19q-6,20 -27,19zM778,116q2,-21 27,-19q-6,20 -27,19zM812,110q2,-21 27,-19q-6,20 -27,19zM734,121q2,-21 27,-19q-6,20 -27,19zM870,97q2,-21 27,-19q-6,20 -27,19zM748,111q2,-21 27,-19q-6,20 -27,19zM738,108q2,-21 27,-19q-6,20 -27,19zM820,85q2,-21 27,-19q-6,20 -27,19zM912,64q2,-21 27,-19q-6,20 -27,19zM702,152q2,-21 27,-19q-6,20 -27,19zM896,113q2,-21 27,-19q-6,20 -27,19zM890,96q2,-21 27,-19q-6,20 -27,19zM938,78q2,-21 27,-19q-6,20 -27,19z" />
+</vector>

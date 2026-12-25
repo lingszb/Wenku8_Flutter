@@ -19,6 +19,10 @@ import 'library_state.dart';
 import 'local_epub_media.dart' show localEpubImageHeaderDimensions;
 import 'local_platform.dart' show ReaderScreenBinding;
 import 'reader_illustrations.dart';
+import 'reader_page_anchor.dart';
+import 'reader_page_physics.dart';
+import 'reader_sheet_motion.dart';
+import 'reader_spine_turn.dart';
 import 'reader_tools.dart' show ReaderValueSlider;
 
 export 'comic_reader_pages.dart';
@@ -86,6 +90,7 @@ class ComicReaderView extends StatefulWidget {
     this.cropCache,
     this.chapters = const [],
     this.backgroundLoading = false,
+    this.validatingCache = false,
     this.onRequestChapter,
   });
 
@@ -145,6 +150,7 @@ class ComicReaderView extends StatefulWidget {
   /// Whether background chapters are still loading. The visible pages remain
   /// a real snapshot of fully loaded chapters.
   final bool backgroundLoading;
+  final bool validatingCache;
 
   /// Requests priority loading (or a retry of a failed chapter) for a chapter.
   final ValueChanged<int>? onRequestChapter;
@@ -153,9 +159,20 @@ class ComicReaderView extends StatefulWidget {
   State<ComicReaderView> createState() => ComicReaderState();
 }
 
-class ComicReaderState extends State<ComicReaderView> {
+class ComicReaderState extends State<ComicReaderView>
+    with TickerProviderStateMixin {
   late int _index;
   bool _chromeVisible = false;
+  late final AnimationController _chromeController;
+  late final CurvedAnimation _chromeCurve;
+  late final AnimationController _turnController;
+  late final ReaderPaperClock _paperClock;
+  int? _swipeOrigin;
+  int? _turnSpread;
+  double _turnDirection = 1;
+  bool _programmaticTurn = false;
+  int? _paperPointer;
+  Offset _paperDragStart = Offset.zero;
   bool _zoomed = false;
   double _scale = 1;
   PageController? _pageController;
@@ -258,10 +275,32 @@ class ComicReaderState extends State<ComicReaderView> {
     super.initState();
     _pagesNotifier = ValueNotifier<ComicPageSequence>(widget.pages);
     _index = _clamp(widget.initialIndex);
+    _turnController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 300),
+      value: 1,
+    );
+    _paperClock = ReaderPaperClock(_turnController);
+    _chromeController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+      reverseDuration: const Duration(milliseconds: 200),
+    )..addStatusListener(_onChromeStatus);
+    _chromeCurve = CurvedAnimation(
+      parent: _chromeController,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
     _syncModeControllers();
     _scroll.addListener(_onListScroll);
     _subscribeKeys();
     _schedulePrefetch();
+  }
+
+  void _onChromeStatus(AnimationStatus status) {
+    if (mounted && !_chromeVisible && status == AnimationStatus.dismissed) {
+      setState(() {});
+    }
   }
 
   @override
@@ -272,10 +311,17 @@ class ComicReaderState extends State<ComicReaderView> {
     if (pagesChanged) {
       _pagesNotifier?.value = widget.pages;
       _remapPages(oldWidget.pages.pages);
+      _resetTurnPresentation();
     }
     final modeChanged = oldWidget.preferences.mode != widget.preferences.mode;
     final spreadChanged =
         oldWidget.preferences.spreadMode != widget.preferences.spreadMode;
+    final effectChanged =
+        oldWidget.preferences.pageEffect != widget.preferences.pageEffect ||
+        oldWidget.preferences.pageSpeed != widget.preferences.pageSpeed;
+    if (modeChanged || spreadChanged || effectChanged) {
+      _resetTurnPresentation();
+    }
     if (modeChanged) {
       _previewTimer?.cancel();
       _zoomed = false;
@@ -405,7 +451,141 @@ class ComicReaderState extends State<ComicReaderView> {
     _scroll.removeListener(_onListScroll);
     _pageController?.dispose();
     _scroll.dispose();
+    _paperClock.dispose();
+    _turnController.dispose();
+    _chromeCurve.dispose();
+    _chromeController.dispose();
     super.dispose();
+  }
+
+  // ---- Page-turn effects (shared with the novel reader) ------------------
+
+  bool get _reduceMotion =>
+      widget.state?.reduceMotion == true ||
+      MediaQuery.disableAnimationsOf(context);
+
+  /// Effective motion for the current paged mode. Reduced motion and the
+  /// vertical scroll mode never play a page-turn effect.
+  ReaderPageEffect get _activePageEffect {
+    if (_vertical) return ReaderPageEffect.none;
+    final effect = widget.preferences.effectivePageEffect;
+    return _reduceMotion ? ReaderPageEffect.none : effect;
+  }
+
+  bool get _usesSheetMotion =>
+      _activePageEffect == ReaderPageEffect.cover ||
+      _activePageEffect == ReaderPageEffect.fade ||
+      _activePageEffect == ReaderPageEffect.paper;
+
+  Duration get _turnDuration =>
+      widget.preferences.pageSpeed.durationFor(_activePageEffect);
+
+  double _physicalTurnDirection({required bool forward, required bool rtl}) {
+    final horizontal = rtl ? -1.0 : 1.0;
+    return forward ? horizontal : -horizontal;
+  }
+
+  void _resetTurnPresentation() {
+    _turnController.stop();
+    _turnController.value = 1;
+    _swipeOrigin = null;
+    _turnSpread = null;
+    _programmaticTurn = false;
+  }
+
+  void _scrubTurn(PageMetrics metrics) {
+    final origin = _swipeOrigin;
+    final position = metrics.page;
+    if (origin == null || position == null) return;
+    final delta = position - origin;
+    if (delta.abs() < .00001) {
+      _turnController.value = 0;
+      return;
+    }
+    final forward = delta > 0;
+    final incoming = (forward ? position.ceil() : position.floor()).clamp(
+      0,
+      _slots.length - 1,
+    );
+    final progress = forward
+        ? position - incoming + 1
+        : incoming + 1 - position;
+    final direction = _physicalTurnDirection(
+      forward: forward,
+      rtl: widget.preferences.mode == ComicReadingMode.rtl,
+    );
+    if (_turnSpread != incoming || _turnDirection != direction) {
+      setState(() {
+        _turnSpread = incoming;
+        _turnDirection = direction;
+      });
+    }
+    _turnController.value = progress.clamp(0.0, 1.0);
+  }
+
+  bool _onPagerScroll(ScrollNotification notification, PageController pager) {
+    if (!mounted || notification.depth != 0) return false;
+    if (!identical(pager, _pageController)) return false;
+    final effect = _activePageEffect;
+    if (effect == ReaderPageEffect.none ||
+        effect == ReaderPageEffect.slide ||
+        effect == ReaderPageEffect.staggered) {
+      return false;
+    }
+    if (notification is ScrollStartNotification &&
+        notification.dragDetails != null) {
+      _turnController.stop();
+      final position = pager.page ?? _slot.toDouble();
+      setState(() {
+        _turnSpread = null;
+        _swipeOrigin = position.round();
+        _programmaticTurn = false;
+      });
+      return false;
+    }
+    if (notification is ScrollUpdateNotification &&
+        notification.metrics is PageMetrics) {
+      _scrubTurn(notification.metrics as PageMetrics);
+      return false;
+    }
+    if (notification is ScrollEndNotification && _swipeOrigin != null) {
+      final position = pager.page ?? _slot.toDouble();
+      final spread = position.round();
+      if ((position - spread).abs() > .0001) return false;
+      setState(() {
+        final returned =
+            effect == ReaderPageEffect.paper &&
+            spread == _swipeOrigin &&
+            !_programmaticTurn;
+        _swipeOrigin = null;
+        _programmaticTurn = false;
+        _turnController.value = returned ? 0 : 1;
+        _turnSpread = null;
+      });
+    }
+    return false;
+  }
+
+  void _animateEffectTurn(PageController controller, int current, int target) {
+    final rtl = widget.preferences.mode == ComicReadingMode.rtl;
+    _paperClock.setGesture(touchY: .5);
+    setState(() {
+      _swipeOrigin = current;
+      _turnSpread = target;
+      _turnDirection = _physicalTurnDirection(
+        forward: target > current,
+        rtl: rtl,
+      );
+      _programmaticTurn = true;
+    });
+    _turnController.value = 0;
+    unawaited(
+      controller.animateToPage(
+        target,
+        duration: _turnDuration,
+        curve: Curves.linear,
+      ),
+    );
   }
 
   // ---- Virtual slots (wide spread splitting) ------------------------------
@@ -545,9 +725,10 @@ class ComicReaderState extends State<ComicReaderView> {
 
   /// Crop rect for [url], or null while unknown so the page renders whole.
   Rect? _cropFor(String url, Uint8List? bytes) {
-    if (!widget.preferences.cropBorders || bytes == null) return null;
+    if (!widget.preferences.cropBorders) return null;
     final cached = _cropCache.peek(url);
     if (cached != null) return cached;
+    if (bytes == null) return null;
     _resolveCrop(url, bytes);
     return null;
   }
@@ -633,6 +814,12 @@ class ComicReaderState extends State<ComicReaderView> {
       }
       // Decode only the two immediate neighbours; keep farther pages encoded.
       await warm(urls.take(2));
+      if (current() && widget.preferences.cropBorders) {
+        for (final url in urls.take(2)) {
+          final bytes = _cache.peek(url);
+          if (bytes != null) _resolveCrop(url, bytes);
+        }
+      }
       urls = urls.skip(2).toList();
     }
     for (final url in urls) {
@@ -977,19 +1164,27 @@ class ComicReaderState extends State<ComicReaderView> {
         _onDisplaySlotChanged(targetSlot);
         return;
       }
-      final reduceMotion =
-          widget.state?.reduceMotion == true ||
-          MediaQuery.disableAnimationsOf(context);
-      _onDisplaySlotChanged(targetSlot);
-      if (reduceMotion) {
+      final effect = _activePageEffect;
+      if (effect == ReaderPageEffect.none) {
+        _resetTurnPresentation();
         controller.jumpToPage(targetSlot);
-      } else {
+        _onDisplaySlotChanged(targetSlot);
+        return;
+      }
+      if (!_usesSheetMotion) {
+        // Slide keeps the pager's own eased translation and page physics.
+        _resetTurnPresentation();
+        _onDisplaySlotChanged(targetSlot);
         controller.animateToPage(
           targetSlot,
-          duration: const Duration(milliseconds: 240),
+          duration: _turnDuration,
           curve: Curves.easeOutCubic,
         );
+        return;
       }
+      final current = controller.page?.round() ?? _slot;
+      _onDisplaySlotChanged(targetSlot);
+      _animateEffectTurn(controller, current, targetSlot);
       return;
     }
     final target = _clamp(_index + delta);
@@ -1047,6 +1242,7 @@ class ComicReaderState extends State<ComicReaderView> {
       _scrollToIndex(clamped);
       return;
     }
+    _resetTurnPresentation();
     _setIndex(clamped);
     if (_slots.isNotEmpty) {
       final slot = _slots.length == widget.pages.length
@@ -1205,12 +1401,7 @@ class ComicReaderState extends State<ComicReaderView> {
     );
     switch (action) {
       case ComicTapAction.toggleMenu:
-        setState(() => _chromeVisible = !_chromeVisible);
-        if (_chromeVisible) {
-          WidgetsBinding.instance.addPostFrameCallback(
-            (_) => _revealMarkButton(),
-          );
-        }
+        _toggleChrome();
       case ComicTapAction.next:
         _turn(1);
       case ComicTapAction.previous:
@@ -1218,18 +1409,39 @@ class ComicReaderState extends State<ComicReaderView> {
     }
   }
 
+  void _toggleChrome() {
+    final show = !_chromeVisible;
+    setState(() => _chromeVisible = show);
+    if (show) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _revealMarkButton());
+    }
+    if (_reduceMotion) {
+      _chromeController.value = show ? 1 : 0;
+    } else if (show) {
+      _chromeController.forward();
+    } else {
+      _chromeController.reverse();
+    }
+  }
+
   void _handleSwipe(double dx) {
     if (_zoomed || _vertical) return;
     final rtl = widget.preferences.mode == ComicReadingMode.rtl;
-    // RTL: dragging left reveals the next page (reads right to left).
-    // LTR: dragging right reveals the next page (reads left to right).
-    final next = rtl ? dx < 0 : dx > 0;
+    // Match PageView(reverse: rtl) when a scale gesture ends as a swipe.
+    final next = rtl ? dx > 0 : dx < 0;
     _turn(next ? 1 : -1);
   }
 
   void _onZoomChanged(bool zoomed, double scale) {
     if (!mounted) return;
     if (zoomed == _zoomed && (scale - _scale).abs() < 0.001) return;
+    if (zoomed && !_zoomed) {
+      _resetTurnPresentation();
+      final controller = _pageController;
+      if (controller != null && controller.hasClients) {
+        controller.jumpToPage(_slot);
+      }
+    }
     setState(() {
       _zoomed = zoomed;
       _scale = scale;
@@ -1277,6 +1489,33 @@ class ComicReaderState extends State<ComicReaderView> {
                   },
                   onChanged: (mode) => update(current.copyWith(mode: mode)),
                 ),
+                if (current.mode != ComicReadingMode.verticalScroll) ...[
+                  GlassChoiceGroup<ReaderPageEffect>(
+                    name: 'comic-reader-page-effect',
+                    label: '翻页效果',
+                    value: current.effectivePageEffect,
+                    columns: 3,
+                    options: {
+                      for (final effect in comicPageEffects)
+                        effect: effect.label,
+                    },
+                    onChanged: (effect) =>
+                        update(current.copyWith(pageEffect: effect)),
+                  ),
+                  if (current.effectivePageEffect != ReaderPageEffect.none)
+                    GlassChoiceGroup<ReaderPageSpeed>(
+                      name: 'comic-reader-page-speed',
+                      label: '翻页速度',
+                      value: current.pageSpeed,
+                      columns: 3,
+                      options: {
+                        for (final speed in ReaderPageSpeed.values)
+                          speed: speed.label,
+                      },
+                      onChanged: (speed) =>
+                          update(current.copyWith(pageSpeed: speed)),
+                    ),
+                ],
                 GlassChoiceGroup<ComicBackgroundColor>(
                   name: 'comic-reader-background',
                   label: '背景颜色',
@@ -1289,16 +1528,22 @@ class ComicReaderState extends State<ComicReaderView> {
                   onChanged: (color) =>
                       update(current.copyWith(backgroundColor: color)),
                 ),
-                GlassChoiceGroup<ComicImageFit>(
-                  name: 'comic-reader-fit',
-                  label: '页面适应',
-                  value: current.imageFit,
-                  columns: 2,
-                  options: {
-                    for (final fit in ComicImageFit.values) fit: fit.label,
-                  },
-                  onChanged: (fit) => update(current.copyWith(imageFit: fit)),
-                ),
+                if (current.cropBorders)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: AppText('自动裁白边已开启，页面在固定画框内等比显示。'),
+                  )
+                else
+                  GlassChoiceGroup<ComicImageFit>(
+                    name: 'comic-reader-fit',
+                    label: '页面适应',
+                    value: current.imageFit,
+                    columns: 2,
+                    options: {
+                      for (final fit in ComicImageFit.values) fit: fit.label,
+                    },
+                    onChanged: (fit) => update(current.copyWith(imageFit: fit)),
+                  ),
                 GlassChoiceGroup<bool>(
                   name: 'comic-reader-tap-zones',
                   label: '点击区',
@@ -1342,7 +1587,8 @@ class ComicReaderState extends State<ComicReaderView> {
                   padding: const EdgeInsets.only(top: 12),
                   child: AppText(
                     '点击画面中间可显示或隐藏菜单；左右两侧翻页。双击或双指可放大图片，放大后拖动用于平移看图，切页后自动还原。'
-                    '跨页宽图拆分仅在左右翻页模式生效；长按画面并拖动可呼出局部放大镜。',
+                    '跨页宽图拆分仅在左右翻页模式生效；长按画面并拖动可呼出局部放大镜。'
+                    '翻页效果与速度仅作用于左右翻页模式，上下连续滚动不受影响；减少动效时自动改为无动画。',
                     style: TextStyle(
                       fontSize: 12,
                       height: 1.6,
@@ -1410,6 +1656,7 @@ class ComicReaderState extends State<ComicReaderView> {
         return '正在加载「${info.title.isEmpty ? '第 ${info.index + 1} 章' : info.title}」…';
       }
     }
+    if (widget.validatingCache) return null;
     final pending =
         widget.backgroundLoading ||
         widget.chapters.any((chapter) => chapter.isPending);
@@ -1428,6 +1675,7 @@ class ComicReaderState extends State<ComicReaderView> {
       Theme.of(context).colorScheme.surface,
     );
     final count = widget.pages.length;
+    final chromeMounted = _chromeVisible || _chromeController.value > 0;
 
     final seekByChapter =
         (_scrubChapter != null ||
@@ -1468,57 +1716,97 @@ class ComicReaderState extends State<ComicReaderView> {
                   ),
                 ),
               ),
-            if (chromeVisible)
-              Positioned(
-                left: 0,
-                right: 0,
-                top: 0,
-                child: _ComicTopBar(
-                  title: widget.title,
-                  onBack: _exit,
-                  onSwitchToNovel: widget.onSwitchToNovel,
-                  onOpenChapters:
-                      widget.chapters.isNotEmpty &&
-                          widget.onRequestChapter != null
-                      ? _openChapters
-                      : null,
-                  onSettings: _openSettings,
-                ),
-              ),
-            if (chromeVisible)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: _ComicBottomBar(
-                  index: _clamp(_scrubPage ?? _index),
-                  count: count,
-                  half: currentSlot.half,
-                  seekChapter: seekByChapter
-                      ? (_scrubChapter ??
-                            _pendingChapterJump ??
-                            _currentChapterIndex ??
-                            0)
-                      : null,
-                  chapterCount: widget.chapters.length,
-                  onJump: (target) => _finishScrub(target, seekByChapter),
-                  onPreview: seekByChapter ? _previewChapter : _previewJump,
-                  marksOpen: widget.onSaveMark != null,
-                  marked: widget.marks[_index] != null,
-                  onOpenOverview: _openOverview,
-                  onOpenMark: _openMarkSheet,
-                  markButtonKey: _markButtonKey,
-                  strip: ComicThumbnailStrip(
-                    key: _stripKey,
-                    pages: widget.pages,
-                    currentIndex: _clamp(_scrubPage ?? _index),
-                    scrubbing: _scrubPage != null,
-                    mode: prefs.mode,
-                    loadBytes: _loadThumbnailBytes,
-                    schedule: widget.loader == null ? _scheduleThumbnail : null,
-                    marks: widget.marks,
-                    onSelect: _jumpTo,
-                  ),
+            if (chromeMounted)
+              Positioned.fill(
+                child: AnimatedBuilder(
+                  animation: _chromeCurve,
+                  builder: (context, _) {
+                    final t = _chromeCurve.value.clamp(0.0, 1.0);
+                    final topOffset = (1 - t) * -22;
+                    final bottomOffset = (1 - t) * 22;
+                    return IgnorePointer(
+                      ignoring: !_chromeVisible,
+                      child: ExcludeSemantics(
+                        excluding: !_chromeVisible,
+                        child: Stack(
+                          children: [
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              top: 0,
+                              child: Opacity(
+                                key: const ValueKey('comic-top-bar-opacity'),
+                                opacity: t,
+                                child: Transform.translate(
+                                  offset: Offset(0, topOffset),
+                                  child: _ComicTopBar(
+                                    title: widget.title,
+                                    onBack: _exit,
+                                    onSwitchToNovel: widget.onSwitchToNovel,
+                                    onOpenChapters:
+                                        widget.chapters.isNotEmpty &&
+                                            widget.onRequestChapter != null
+                                        ? _openChapters
+                                        : null,
+                                    onSettings: _openSettings,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              child: Opacity(
+                                key: const ValueKey('comic-bottom-bar-opacity'),
+                                opacity: t,
+                                child: Transform.translate(
+                                  offset: Offset(0, bottomOffset),
+                                  child: _ComicBottomBar(
+                                    index: _clamp(_scrubPage ?? _index),
+                                    count: count,
+                                    half: currentSlot.half,
+                                    seekChapter: seekByChapter
+                                        ? (_scrubChapter ??
+                                              _pendingChapterJump ??
+                                              _currentChapterIndex ??
+                                              0)
+                                        : null,
+                                    chapterCount: widget.chapters.length,
+                                    onJump: (target) =>
+                                        _finishScrub(target, seekByChapter),
+                                    onPreview: seekByChapter
+                                        ? _previewChapter
+                                        : _previewJump,
+                                    marksOpen: widget.onSaveMark != null,
+                                    marked: widget.marks[_index] != null,
+                                    onOpenOverview: _openOverview,
+                                    onOpenMark: _openMarkSheet,
+                                    markButtonKey: _markButtonKey,
+                                    strip: ComicThumbnailStrip(
+                                      key: _stripKey,
+                                      pages: widget.pages,
+                                      currentIndex: _clamp(
+                                        _scrubPage ?? _index,
+                                      ),
+                                      scrubbing: _scrubPage != null,
+                                      mode: prefs.mode,
+                                      loadBytes: _loadThumbnailBytes,
+                                      schedule: widget.loader == null
+                                          ? _scheduleThumbnail
+                                          : null,
+                                      marks: widget.marks,
+                                      onSelect: _jumpTo,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
             if (_loadingHint case final hint?)
@@ -1537,16 +1825,37 @@ class ComicReaderState extends State<ComicReaderView> {
 
   Widget _buildPaged(Color canvas, bool rtl) {
     final prefs = widget.preferences;
+    final fit = prefs.cropBorders ? ComicImageFit.contain : prefs.imageFit;
     return LayoutBuilder(
       builder: (context, constraints) {
         final controller = _pageController!;
         final slots = _slots;
-        return PageView.builder(
+        final effect = _activePageEffect;
+        final sheetMotion =
+            effect == ReaderPageEffect.cover ||
+            effect == ReaderPageEffect.fade ||
+            effect == ReaderPageEffect.paper;
+        final frameSize = constraints.biggest;
+        final pager = PageView.builder(
           key: const ValueKey('comic-pager'),
           controller: controller,
           reverse: rtl,
+          pageSnapping: !sheetMotion,
           physics: isZoomed
               ? const NeverScrollableScrollPhysics()
+              : sheetMotion
+              ? ReaderPagePhysics(
+                  origin: () => _programmaticTurn || _swipeOrigin == null
+                      ? null
+                      : _swipeOrigin!,
+                  liveDurationScale: () =>
+                      widget.preferences.pageSpeed.durationScale,
+                  onUserPageCommitted: (_) =>
+                      AppHaptics.play(context, HapticCue.pageTurn),
+                  parent: const ClampingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
+                )
               : const PageScrollPhysics(),
           itemCount: slots.length,
           onPageChanged: _onDisplaySlotChanged,
@@ -1561,50 +1870,134 @@ class ComicReaderState extends State<ComicReaderView> {
             final remembered = _rememberedZoomToken == token
                 ? _rememberedZoom
                 : null;
+            Widget surface = _ComicZoomable(
+              key: ValueKey(
+                'comic-zoom-state-${page.chapterId}-${page.paragraph}-'
+                '${slot.half.name}',
+              ),
+              resetToken: token,
+              initialScale: remembered?.scale,
+              initialOffset: remembered?.offset,
+              onTransformChanged: (scale, offset) {
+                if (current) _rememberZoom(token, scale, offset);
+              },
+              tallContent: fit == ComicImageFit.fitWidth,
+              viewportKey: _viewportKey,
+              loupeEnabled: prefs.loupeEnabled,
+              loupeBuilder: (context, surface) => _loupeSurface(
+                index: index,
+                url: page.url,
+                fit: fit,
+                naturalSize: false,
+                canvas: canvas,
+                crop: crop,
+                half: slot.half,
+              ),
+              onZoomChanged: current ? _onZoomChanged : null,
+              onTap: _handleTap,
+              onSwipe: _handleSwipe,
+              child: _comicPageSurface(
+                index: index,
+                url: page.url,
+                fit: fit,
+                naturalSize: false,
+                canvas: canvas,
+                crop: crop,
+                half: slot.half,
+              ),
+            );
+            if (sheetMotion) {
+              final turning = _swipeOrigin != null && _turnSpread != null;
+              final active =
+                  turning &&
+                  (slotIndex == _swipeOrigin || slotIndex == _turnSpread);
+              final incoming = slotIndex == _turnSpread;
+              final front =
+                  incoming == ((_turnSpread ?? 0) > (_swipeOrigin ?? 0));
+              if (effect == ReaderPageEffect.paper) {
+                surface = ReaderSpineTurn(
+                  animation: _turnController,
+                  clock: _paperClock,
+                  active: active,
+                  incoming: incoming,
+                  left: false,
+                  single: true,
+                  gap: 0,
+                  fromRight: _turnDirection > 0,
+                  paper: canvas,
+                  child: surface,
+                );
+              } else {
+                surface = ReaderSheetMotion(
+                  animation: _turnController,
+                  effect: effect,
+                  direction: _turnDirection,
+                  incoming: incoming,
+                  front: front,
+                  active: active,
+                  paper: canvas,
+                  child: surface,
+                );
+              }
+              final visible = _swipeOrigin == null
+                  ? slotIndex == _slot
+                  : slotIndex == _swipeOrigin || slotIndex == _turnSpread;
+              surface = ReaderPageAnchor(
+                offset: Scrollable.of(context).position,
+                index: slotIndex,
+                reverse: rtl,
+                visible: visible,
+                child: surface,
+              );
+            }
             return KeyedSubtree(
               key: ValueKey(
                 split
                     ? 'comic-zoom-$index-${slot.half.name}'
                     : 'comic-zoom-$index',
               ),
-              child: _ComicZoomable(
-                key: ValueKey(
-                  'comic-zoom-state-${page.chapterId}-${page.paragraph}-'
-                  '${slot.half.name}',
-                ),
-                resetToken: token,
-                initialScale: remembered?.scale,
-                initialOffset: remembered?.offset,
-                onTransformChanged: (scale, offset) {
-                  if (current) _rememberZoom(token, scale, offset);
-                },
-                tallContent: prefs.imageFit == ComicImageFit.fitWidth,
-                viewportKey: _viewportKey,
-                loupeEnabled: prefs.loupeEnabled,
-                loupeBuilder: (context, surface) => _loupeSurface(
-                  index: index,
-                  url: page.url,
-                  fit: prefs.imageFit,
-                  naturalSize: false,
-                  canvas: canvas,
-                  crop: crop,
-                  half: slot.half,
-                ),
-                onZoomChanged: current ? _onZoomChanged : null,
-                onTap: _handleTap,
-                onSwipe: _handleSwipe,
-                child: _comicPageSurface(
-                  index: index,
-                  url: page.url,
-                  fit: prefs.imageFit,
-                  naturalSize: false,
-                  canvas: canvas,
-                  crop: crop,
-                  half: slot.half,
-                ),
-              ),
+              child: surface,
             );
           },
+        );
+        if (!sheetMotion) return pager;
+        return NotificationListener<ScrollNotification>(
+          onNotification: (notification) =>
+              _onPagerScroll(notification, controller),
+          child: Listener(
+            key: const ValueKey('comic-page-pointer-listener'),
+            onPointerDown: (event) {
+              if (!mounted ||
+                  effect != ReaderPageEffect.paper ||
+                  _paperPointer != null) {
+                return;
+              }
+              _paperPointer = event.pointer;
+              _paperDragStart = event.localPosition;
+            },
+            onPointerUp: (event) {
+              if (_paperPointer == event.pointer) _paperPointer = null;
+            },
+            onPointerCancel: (event) {
+              if (_paperPointer == event.pointer) _paperPointer = null;
+            },
+            onPointerMove: (event) {
+              // A pointer keeps its original hit-test path until up or cancel.
+              if (!mounted ||
+                  _paperPointer != event.pointer ||
+                  effect != ReaderPageEffect.paper ||
+                  _swipeOrigin == null ||
+                  frameSize.height <= 0) {
+                return;
+              }
+              final drag = event.localPosition - _paperDragStart;
+              _paperClock.setGesture(
+                touchY: _paperDragStart.dy / frameSize.height,
+                tilt: -drag.dy / Offset(drag.dx.abs() + 24, drag.dy).distance,
+              );
+            },
+            child: pager,
+          ),
         );
       },
     );
@@ -1620,7 +2013,8 @@ class ComicReaderState extends State<ComicReaderView> {
         final height = constraints.maxHeight.isFinite
             ? constraints.maxHeight
             : MediaQuery.sizeOf(context).height;
-        final fitWidth = prefs.imageFit == ComicImageFit.fitWidth;
+        final fitWidth =
+            !prefs.cropBorders && prefs.imageFit == ComicImageFit.fitWidth;
         double extent(int index) {
           final size = _imageSizeFor(widget.pages[index]!.url);
           return fitWidth && size != null && size.width > 0
@@ -2666,6 +3060,31 @@ class _ComicPageSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final content = _pageContent(context);
+    if (naturalSize || fit == ComicImageFit.fitWidth) return content;
+    // Keep the sheet independent of the scanned image and the asynchronous
+    // crop. Portrait pages use the same paper proportions, landscape uses
+    // the available viewport so an unsplit spread can still fill its width.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (!constraints.hasBoundedWidth || !constraints.hasBoundedHeight) {
+          return content;
+        }
+        final width = constraints.maxWidth;
+        final height = math.min(constraints.maxHeight, width * math.sqrt2);
+        return Center(
+          child: SizedBox(
+            key: ValueKey('comic-page-frame-$url'),
+            width: width,
+            height: height,
+            child: ColoredBox(color: canvas, child: content),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _pageContent(BuildContext context) {
     final imageSize = sizeHint;
     final cropRect = crop ?? const Rect.fromLTWH(0, 0, 1, 1);
     final cropApplies =

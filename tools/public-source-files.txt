@@ -83,10 +83,10 @@ android/app/src/main/res/drawable-nodpi/reading_widget_art_ink_117.webp
 android/app/src/main/res/drawable-nodpi/reading_widget_art_score_117.webp
 android/app/src/main/res/drawable-nodpi/reading_widget_art_shelf_117.webp
 android/app/src/main/res/drawable-nodpi/reading_widget_art_signal_117.webp
-android/app/src/main/res/drawable-nodpi/widget_season_autumn.webp
-android/app/src/main/res/drawable-nodpi/widget_season_spring.webp
-android/app/src/main/res/drawable-nodpi/widget_season_summer.webp
-android/app/src/main/res/drawable-nodpi/widget_season_winter.webp
+android/app/src/main/res/drawable/widget_season_autumn.xml
+android/app/src/main/res/drawable/widget_season_spring.xml
+android/app/src/main/res/drawable/widget_season_summer.xml
+android/app/src/main/res/drawable/widget_season_winter.xml
 android/app/src/main/res/drawable-v21/launch_background.xml
 android/app/src/main/res/drawable/ic_archive_foreground.xml
 android/app/src/main/res/drawable/ic_archive_monochrome.xml
@@ -598,7 +598,6 @@ pubspec.yaml
 scripts/generate_android_reading_widget_layouts.py
 scripts/sync_android_reading_widget_assets.py
 scripts/sync_reading_theme_previews.py
-scripts/sync_reading_widget_seasons.py
 shaders/analytic_glass.frag
 shaders/continuous_blur.frag
 shaders/glass_shape.glsl
@@ -858,10 +857,6 @@ android/app/src/main/kotlin/org/mewx/wenku8_flutter/CustomSpeechVaultPlugin.kt
 test/custom_speech_test.dart
 docs/CUSTOM_SPEECH.md
 test/shelf_category_picker_test.dart
-assets/report/season-spring.png
-assets/report/season-summer.png
-assets/report/season-autumn.png
-assets/report/season-winter.png
 docs/SEASONAL_ART.md
 docs/seasonal-art-prompts.json
 lib/reading_artwork.dart

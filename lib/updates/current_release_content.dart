@@ -13,12 +13,12 @@ const releaseRightsNotice =
     '小说、封面和插图归各自权利人所有。请仅使用有权访问的内容，遵守来源网站规则，不得绕过访问限制、破解 DRM，或未经许可传播、出售内容。';
 const releaseReadingNotice = '**书籍目录、正文、封面和插图从本地导入文件或已有历史缓存读取。**';
 const releaseMaintenanceNotice = '项目以稳定维护为主，后续非必要不再发版。';
-const _pageIndex = '导入 EPUB 漫画时保存页面索引，重新打开时优先恢复上次阅读的章节，减少重复加载。';
-const _resume = '书架会提前加载最近阅读的漫画页面，缓存命中后可直接显示续读页。';
-const _seek = '漫画进度条按手指位置跳转，拖动时同步更新页码和缩略图。';
-const _bookmarks = '漫画中的「标记」统一改为「书签」，修复弹出键盘后书签面板显示不全的问题。';
-const _sheets = '修复章节目录和全卷总览顶部圆角重叠，以及目录首行上方留白过大的问题。';
-const _changes = [_pageIndex, _resume, _seek, _bookmarks, _sheets];
+const _turns = '漫画支持平移、覆盖、纸页翻动、渐隐和无动画，可调节翻页速度。菜单展开和收起更平滑。';
+const _frame = '漫画自动裁白边后使用固定画框，等比显示完整内容，空余区域填充阅读背景色。';
+const _resume = '修复重新打开漫画时加载提示短暂闪现的问题，已校验的完整索引可直接复用。';
+const _index = '分块读取大型漫画索引，减少加载和查找页面时的内存占用。';
+const _seasons = '阅读纪念、摘录和桌面小组件改用轻量四季插画，保留按日期切换背景的功能，减小安装包体积。';
+const _changes = [_turns, _frame, _resume, _index, _seasons];
 const _androidInstall = '**Android ARM64**：已安装同签名正式版的用户可直接覆盖更新。';
 const _backup = '升级、整理存储或同步前，请先备份重要书籍和阅读记录。';
 const publicReleaseNotes =
@@ -37,11 +37,11 @@ $releaseReadingNotice
 
 ### 本次更新
 
-- $_pageIndex
+- $_turns
+- $_frame
 - $_resume
-- $_seek
-- $_bookmarks
-- $_sheets
+- $_index
+- $_seasons
 
 ### 后续维护
 

@@ -11,7 +11,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # build by specifying --build-name and --build-number, respectively.
 # In Android, build-name is used as versionName while build-number used as versionCode.
 # Read more about Android versioning at https://developer.android.com/studio/publish/versioning
-version: 0.1.7+12
+version: 0.1.8+13
 
 environment:
   sdk: ^3.11.3
@@ -80,10 +80,6 @@ flutter:
   uses-material-design: true
   assets:
     - assets/branding/app-icon.png
-    - assets/report/season-spring.png
-    - assets/report/season-summer.png
-    - assets/report/season-autumn.png
-    - assets/report/season-winter.png
     - assets/fonts/OFL-BarlowCondensed.txt
     - assets/fonts/OFL-NotoSerifSC.txt
     - assets/fonts/OFL-SourceHanSerif.txt

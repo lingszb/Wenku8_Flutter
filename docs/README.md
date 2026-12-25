@@ -40,7 +40,7 @@
 
 - [共享项目规则](../.agents/PROJECT_GUIDE.md)维护跨 Agent 的项目约束；[skill 索引](../.agents/skills/README.md)按任务选择专项流程。
 - `docs/images/` 保存文档展示资源，包含上游页面截图；运行时图片位于 `assets/`，由 `pubspec.yaml` 声明，不将文档截图视作 App 已实现能力的证据。
-- [seasonal-art-prompts.json](seasonal-art-prompts.json)保存四季图片的生成来源与问答选择，不含运行日志；资产替换时同步维护来源记录。
+- [seasonal-art-prompts.json](seasonal-art-prompts.json)保存旧版四季位图的生成来源与选择记录。
 - `site/`、`tools/update-mirror/` 和第三方源码继续使用各自 README，不将其操作手册复制到本目录。
 
 ## 文档生命周期

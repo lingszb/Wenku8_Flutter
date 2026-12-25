@@ -585,20 +585,26 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+      var selected = prefs;
       await tester.pumpWidget(
         MaterialApp(
-          home: ComicReaderView(
-            title: '增强测试',
-            pages: pages,
-            initialIndex: initialIndex,
-            preferences: prefs,
-            onPreferencesChanged: onPrefs ?? (_) {},
-            onPageChanged: (_) {},
-            onExit: () {},
-            loader: loader ?? (url) async => narrowPng,
-            cache: ReaderIllustrationCache(),
-            sizeResolver: sizeResolver,
-            cropCache: cropCache,
+          home: StatefulBuilder(
+            builder: (context, rebuild) => ComicReaderView(
+              title: '增强测试',
+              pages: pages,
+              initialIndex: initialIndex,
+              preferences: selected,
+              onPreferencesChanged: (next) {
+                rebuild(() => selected = next);
+                onPrefs?.call(next);
+              },
+              onPageChanged: (_) {},
+              onExit: () {},
+              loader: loader ?? (url) async => narrowPng,
+              cache: ReaderIllustrationCache(),
+              sizeResolver: sizeResolver,
+              cropCache: cropCache,
+            ),
           ),
         ),
       );
@@ -674,6 +680,7 @@ void main() {
       expect(changes.last.spreadMode, ComicSpreadMode.splitRtl);
       await tapKey('comic-reader-crop-true');
       expect(changes.last.cropBorders, isTrue);
+      expect(find.textContaining('固定画框'), findsOneWidget);
       await tapKey('comic-reader-loupe-false');
       expect(changes.last.loupeEnabled, isFalse);
       expect(tester.takeException(), isNull);
@@ -801,6 +808,43 @@ void main() {
       expect(pager.reverse, isFalse);
       expect(pager.childrenDelegate.estimatedChildCount, 2);
       expect(find.byKey(const ValueKey('comic-zoom-0-left')), findsOneWidget);
+    });
+
+    testWidgets('different crops preserve one frame and contain all artwork', (
+      tester,
+    ) async {
+      final crops = ComicCropCache();
+      final first = _localUrl(0);
+      final second = _localUrl(1);
+      crops.put(first, const Rect.fromLTRB(.1, .05, .9, .95));
+      crops.put(second, const Rect.fromLTRB(.05, .1, .95, .9));
+      await pumpView(
+        tester,
+        pages: sequence(2),
+        cropCache: crops,
+        sizeResolver: (url) =>
+            url == first ? const Size(800, 1600) : const Size(1200, 900),
+        prefs: const ComicReaderPreferences(
+          mode: ComicReadingMode.ltr,
+          cropBorders: true,
+        ),
+      );
+      Rect frame(String url) =>
+          tester.getRect(find.byKey(ValueKey('comic-page-frame-$url')));
+      Rect art(String url) =>
+          tester.getRect(find.byKey(ValueKey('comic-page-canvas-$url')));
+      final bounds = frame(first);
+      expect(art(first).width / art(first).height, closeTo(640 / 1440, .001));
+      expect((art(first).center - bounds.center).distance, lessThan(.01));
+      expect(art(first).height, closeTo(bounds.height, .01));
+      await tester.tapAt(const Offset(370, 320));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      expect(frame(second), bounds);
+      expect(art(second).width / art(second).height, closeTo(1080 / 720, .001));
+      expect(art(second).width, closeTo(bounds.width, .01));
+      expect((art(second).center - bounds.center).distance, lessThan(.01));
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('border crop applies as async overlay clip', (tester) async {
