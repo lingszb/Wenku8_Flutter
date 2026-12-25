@@ -404,7 +404,7 @@ void main() {
         ..createSync(recursive: true);
       final root = output.createTempSync('full-width-epub-');
       const url = 'wenku-local://1610612736/img-900.png';
-      final bytes = File('assets/report/season-spring.png').readAsBytesSync();
+      final bytes = File('assets/branding/app-icon.png').readAsBytesSync();
       LocalBookMedia.root = root;
       LocalBookMedia.externalImage = (_, _) async => bytes;
       ReaderIllustrationCache.shared.clearMemory();
@@ -522,7 +522,7 @@ void main() {
         final url = placed
             ? 'https://example.invalid/placed.png'
             : 'wenku-local://1610612736/img-900.png';
-        final bytes = File('assets/report/season-spring.png').readAsBytesSync();
+        final bytes = File('assets/branding/app-icon.png').readAsBytesSync();
         LocalBookMedia.root = root;
         LocalBookMedia.externalImage = (_, _) async => bytes;
         final cache = ReaderIllustrationCache.shared;
@@ -601,8 +601,9 @@ void main() {
           ),
           findsNothing,
         );
-        Navigator.of(tester.element(find.byType(ReaderTools)))
-            .pop(const ReaderStartAutoScroll());
+        Navigator.of(
+          tester.element(find.byType(ReaderTools)),
+        ).pop(const ReaderStartAutoScroll());
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
         final paged = mode == ReaderMode.paged
@@ -672,13 +673,19 @@ void main() {
     );
   }
 
-  testWidgets('disabled resume mounts home on the first drawable frame', (tester) async {
+  testWidgets('disabled resume mounts home on the first drawable frame', (
+    tester,
+  ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     SharedPreferences.setMockInitialValues({'openRecentOnLaunch': false});
     state = await LibraryState.load();
     await state.savePosition(
-      novel: book, chapter: 0, offset: .4, maximum: 1, width: 390,
+      novel: book,
+      chapter: 0,
+      offset: .4,
+      maximum: 1,
+      width: 390,
     );
     repository = _DelayedRepository();
     await tester.pumpWidget(NovelApp(state: state, repository: repository));
@@ -825,7 +832,7 @@ void main() {
         late Completer<Uint8List> image;
         var requested = false;
         const url = 'wenku-local://1610612736/img-801.png';
-        final bytes = File('assets/report/season-spring.png').readAsBytesSync();
+        final bytes = File('assets/branding/app-icon.png').readAsBytesSync();
         LocalBookMedia.root = root;
         LocalBookMedia.externalImage = (_, _) {
           requested = true;

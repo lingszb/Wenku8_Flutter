@@ -6654,6 +6654,7 @@ class _ReaderPageState extends State<ReaderPage>
         state: widget.state,
         chapters: _comicChapters,
         backgroundLoading: _comicBackgroundLoading,
+        validatingCache: _comicSequence?.validatingCache ?? false,
         onRequestChapter: (index) {
           final manager = _comicSequence;
           if (manager == null) return;

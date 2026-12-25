@@ -1470,18 +1470,20 @@ extension LocalComicPageCache on LocalBookStore {
       if (cancelled?.call() == true) {
         return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
       }
-      final existing = _comicPageCaches[id];
-      if (existing != null &&
-          !existing.restoring &&
-          existing.chapterCount == book.chapters.length &&
-          _comicCacheRefsCurrent(id, existing)) {
-        return await _comicOpenMemoryCache(
-          id,
-          book,
-          existing,
-          priorityChapterId,
-          cancelled,
-        );
+      final existing = _comicPageCaches.remove(id);
+      if (existing != null) {
+        _comicPageCaches[id] = existing;
+        if (!existing.restoring &&
+            existing.chapterCount == book.chapters.length &&
+            _comicCacheRefsCurrent(id, existing)) {
+          return await _comicOpenMemoryCache(
+            id,
+            book,
+            existing,
+            priorityChapterId,
+            cancelled,
+          );
+        }
       }
       return await _comicOpenDiskCache(id, book, priorityChapterId, cancelled);
     } catch (_) {
@@ -1512,6 +1514,17 @@ extension LocalComicPageCache on LocalBookStore {
       if (stamp != null &&
           stamp == targetEntry.stamp &&
           targetEntry.chapterId == book.chapters[targetIndex].id) {
+        // A complete in-process index is tied to the book, its source and
+        // volume references. Validate the resume file, then reuse the rest.
+        // Explicit audits (no priority chapter) still check every file.
+        if (state.entries.length == book.chapters.length &&
+            identical(_comicPageCaches[id], state) &&
+            _comicCacheRefsCurrent(id, state)) {
+          return (
+            pages: state.entries.map((i, entry) => MapEntry(i, entry.pages)),
+            remaining: null,
+          );
+        }
         immediate[targetIndex] = targetEntry.pages;
       } else {
         state.entries.remove(targetIndex);
@@ -1575,43 +1588,73 @@ extension LocalComicPageCache on LocalBookStore {
     }
     final idsHash = _comicCacheIdsHash(book.chapters);
     final file = _comicPageCacheFile(id);
-    if (!await file.exists() || await file.length() > _maxComicPageCacheBytes) {
+    if (!await file.exists()) {
       _comicPageCaches.remove(id);
       return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
     }
-    final text = await file.readAsString();
+    final fileLength = await file.length();
+    if (fileLength > _maxComicPageCacheBytes || fileLength == 0) {
+      _comicPageCaches.remove(id);
+      return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+    }
+    final raf = await file.open();
+    final ({String line, int endOffset})? headerRead;
+    final int targetIndex;
+    ({
+      int offset,
+      int index,
+      int chapterId,
+      String stamp,
+      List<ComicReaderPage> pages,
+    })?
+    targetMatch;
+    try {
+      headerRead = await _readFirstComicCacheLine(raf, fileLength);
+      if (cancelled?.call() == true) {
+        return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+      }
+      if (headerRead == null) {
+        _comicPageCaches.remove(id);
+        return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+      }
+      final Object? rawHeader;
+      try {
+        rawHeader = jsonDecode(headerRead.line);
+      } on FormatException {
+        _comicPageCaches.remove(id);
+        return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+      }
+      final header = _decodeComicPageCacheHeader(rawHeader);
+      if (header == null ||
+          header.revision != revision ||
+          header.count != book.chapters.length ||
+          header.chapters != idsHash) {
+        _comicPageCaches.remove(id);
+        return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+      }
+      targetIndex = priorityChapterId == null
+          ? -1
+          : book.chapters.indexWhere(
+              (chapter) => chapter.id == priorityChapterId,
+            );
+      if (targetIndex >= 0 && headerRead.endOffset < fileLength) {
+        final prefixBytes = utf8.encode('{"i":$targetIndex,"id":');
+        targetMatch = await _findLastComicCacheEntry(
+          raf,
+          headerRead.endOffset,
+          fileLength,
+          prefixBytes,
+          book.chapters,
+          cancelled,
+        );
+      }
+    } finally {
+      await raf.close();
+    }
     if (cancelled?.call() == true) {
       return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
     }
-    final lines = text.split('\n');
-    var headerIndex = -1;
-    String? headerLine;
-    for (var i = 0; i < lines.length; i++) {
-      final line = lines[i].trim();
-      if (line.isEmpty) continue;
-      headerLine = line;
-      headerIndex = i;
-      break;
-    }
-    if (headerLine == null) {
-      _comicPageCaches.remove(id);
-      return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
-    }
-    final Object? rawHeader;
-    try {
-      rawHeader = jsonDecode(headerLine);
-    } on FormatException {
-      _comicPageCaches.remove(id);
-      return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
-    }
-    final header = _decodeComicPageCacheHeader(rawHeader);
-    if (header == null ||
-        header.revision != revision ||
-        header.count != book.chapters.length ||
-        header.chapters != idsHash) {
-      _comicPageCaches.remove(id);
-      return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
-    }
+    final headerEndOffset = headerRead.endOffset;
     final state = _ComicPageCacheState(
       revision: revision,
       chapterCount: book.chapters.length,
@@ -1623,43 +1666,24 @@ extension LocalComicPageCache on LocalBookStore {
     _comicPageCaches[id] = state;
 
     final immediate = <int, List<ComicReaderPage>>{};
-    final targetIndex = priorityChapterId == null
-        ? -1
-        : book.chapters.indexWhere(
-            (chapter) => chapter.id == priorityChapterId,
-          );
-    int? targetLine;
+    int? targetOffset;
     var targetStale = false;
-    if (targetIndex >= 0) {
-      final prefix = '{"i":$targetIndex,"id":';
-      for (var i = lines.length - 1; i > headerIndex; i--) {
-        final line = lines[i].trim();
-        if (line.isEmpty || !line.startsWith(prefix)) continue;
-        final Object? raw;
-        try {
-          raw = jsonDecode(line);
-        } on FormatException {
-          continue;
-        }
-        final decoded = _decodeComicPageCacheEntry(raw, book.chapters);
-        if (decoded == null) continue;
-        targetLine = i;
-        final stamp = await _comicCacheChapterStamp(id, targetIndex);
-        if (cancelled?.call() == true) {
-          return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
-        }
-        if (stamp != null && stamp == decoded.stamp) {
-          final entry = _ComicPageCacheEntry(
-            chapterId: decoded.chapterId,
-            stamp: decoded.stamp,
-            pages: decoded.pages,
-          );
-          immediate[targetIndex] = entry.pages;
-          state.entries[targetIndex] = entry;
-        } else {
-          targetStale = true;
-        }
-        break;
+    if (targetMatch != null) {
+      targetOffset = targetMatch.offset;
+      final stamp = await _comicCacheChapterStamp(id, targetIndex);
+      if (cancelled?.call() == true) {
+        return (pages: <int, List<ComicReaderPage>>{}, remaining: null);
+      }
+      if (stamp != null && stamp == targetMatch.stamp) {
+        final entry = _ComicPageCacheEntry(
+          chapterId: targetMatch.chapterId,
+          stamp: targetMatch.stamp,
+          pages: targetMatch.pages,
+        );
+        immediate[targetIndex] = entry.pages;
+        state.entries[targetIndex] = entry;
+      } else {
+        targetStale = true;
       }
     }
     if (cancelled?.call() == true) {
@@ -1670,28 +1694,26 @@ extension LocalComicPageCache on LocalBookStore {
       try {
         final rest = <int, _ComicPageCacheEntry>{};
         var rewrite = false;
-        for (var i = headerIndex + 1; i < lines.length; i++) {
-          // Return the target first and yield between batches on large books.
-          if ((i - headerIndex - 1) % 64 == 0) {
+        var lineIndex = 0;
+        Future<void> processLine(Uint8List bytes, int start) async {
+          if (lineIndex++ % 64 == 0) {
             await Future<void>.delayed(Duration.zero);
-            if (cancelled?.call() == true) {
-              return <int, List<ComicReaderPage>>{};
-            }
+            if (cancelled?.call() == true) return;
           }
-          if (i == targetLine) continue;
-          final line = lines[i].trim();
-          if (line.isEmpty) continue;
+          if (start == targetOffset) return;
+          final trimmed = _trimComicLineBytes(bytes);
+          if (trimmed.isEmpty) return;
           final Object? raw;
           try {
-            raw = jsonDecode(line);
+            raw = _comicJsonUtf8Decoder.convert(trimmed);
           } on FormatException {
             rewrite = true;
-            continue;
+            return;
           }
           final decoded = _decodeComicPageCacheEntry(raw, book.chapters);
           if (decoded == null) {
             rewrite = true;
-            continue;
+            return;
           }
           if (rest.containsKey(decoded.index)) rewrite = true;
           rest[decoded.index] = _ComicPageCacheEntry(
@@ -1700,7 +1722,47 @@ extension LocalComicPageCache on LocalBookStore {
             pages: decoded.pages,
           );
         }
-        if (targetLine != null) rest.remove(targetIndex);
+
+        if (headerEndOffset < fileLength) {
+          final lineBuilder = BytesBuilder(copy: false);
+          var offset = headerEndOffset;
+          var lineStart = headerEndOffset;
+          await for (final chunk in file.openRead(
+            headerEndOffset,
+            fileLength,
+          )) {
+            if (cancelled?.call() == true) {
+              return <int, List<ComicReaderPage>>{};
+            }
+            final bytes = chunk is Uint8List
+                ? chunk
+                : Uint8List.fromList(chunk);
+            var chunkStart = 0;
+            for (var i = 0; i < bytes.length; i++) {
+              if (bytes[i] != 0x0A) continue;
+              final slice = Uint8List.sublistView(bytes, chunkStart, i);
+              if (lineBuilder.isEmpty) {
+                await processLine(slice, lineStart);
+              } else {
+                lineBuilder.add(slice);
+                await processLine(lineBuilder.takeBytes(), lineStart);
+              }
+              if (cancelled?.call() == true) {
+                return <int, List<ComicReaderPage>>{};
+              }
+              chunkStart = i + 1;
+              lineStart = offset + chunkStart;
+            }
+            if (chunkStart < bytes.length) {
+              lineBuilder.add(Uint8List.sublistView(bytes, chunkStart));
+            }
+            offset += bytes.length;
+          }
+          if (lineBuilder.isNotEmpty) {
+            await processLine(lineBuilder.takeBytes(), lineStart);
+          }
+        }
+        if (targetOffset != null) rest.remove(targetIndex);
         if (cancelled?.call() == true) {
           return <int, List<ComicReaderPage>>{};
         }
@@ -1929,7 +1991,7 @@ Future<void> _writeImportedComicPageCache({
     revision,
   );
   var bytes = utf8.encode(header).length + 1;
-  final lines = <String>[header];
+  final buffer = StringBuffer()..writeln(header);
   for (var index = 0; index < chapters.length; index++) {
     final chapter = chapters[index];
     // An empty list records a known text-only chapter, not a cache miss.
@@ -1959,12 +2021,12 @@ Future<void> _writeImportedComicPageCache({
     );
     bytes += utf8.encode(line).length + 1;
     if (bytes > _maxComicPageCacheBytes) return;
-    lines.add(line);
+    buffer.writeln(line);
   }
   final file = File('$folder/$_comicPageCacheFileName');
   final next = File('${file.path}.next');
   try {
-    await next.writeAsString('${lines.join('\n')}\n', flush: true);
+    await next.writeAsString(buffer.toString(), flush: true);
     await next.rename(file.path);
   } finally {
     try {
@@ -1973,6 +2035,165 @@ Future<void> _writeImportedComicPageCache({
       /* A failed optional cache cleanup never affects reading. */
     }
   }
+}
+
+const _comicPageCacheChunkBytes = 64 * 1024;
+const _maxComicPageCacheHeaderBytes = 64 * 1024;
+final _comicJsonUtf8Decoder = utf8.decoder.fuse(json.decoder);
+
+bool _isComicLineSpace(int b) =>
+    b == 0x20 || b == 0x09 || b == 0x0D || b == 0x0B || b == 0x0C;
+
+Uint8List _trimComicLineBytes(Uint8List bytes) {
+  var start = 0;
+  var end = bytes.length;
+  while (start < end && _isComicLineSpace(bytes[start])) {
+    start++;
+  }
+  while (end > start && _isComicLineSpace(bytes[end - 1])) {
+    end--;
+  }
+  if (start == 0 && end == bytes.length) return bytes;
+  return Uint8List.sublistView(bytes, start, end);
+}
+
+bool _bytesStartWith(Uint8List bytes, List<int> prefix) {
+  if (bytes.length < prefix.length) return false;
+  for (var i = 0; i < prefix.length; i++) {
+    if (bytes[i] != prefix[i]) return false;
+  }
+  return true;
+}
+
+Future<({String line, int endOffset})?> _readFirstComicCacheLine(
+  RandomAccessFile raf,
+  int fileLength,
+) async {
+  await raf.setPosition(0);
+  final builder = BytesBuilder(copy: false);
+  var offset = 0;
+  while (offset < fileLength) {
+    final chunk = await raf.read(
+      min(_comicPageCacheChunkBytes, fileLength - offset),
+    );
+    if (chunk.isEmpty) break;
+    var chunkStart = 0;
+    for (var i = 0; i < chunk.length; i++) {
+      if (chunk[i] != 0x0A) continue;
+      final slice = Uint8List.sublistView(chunk, chunkStart, i);
+      final bytes = builder.isEmpty ? slice : (builder..add(slice)).takeBytes();
+      final trimmed = _trimComicLineBytes(bytes);
+      final endOffset = offset + i + 1;
+      if (trimmed.isNotEmpty) {
+        try {
+          return (line: utf8.decode(trimmed), endOffset: endOffset);
+        } on FormatException {
+          return null;
+        }
+      }
+      chunkStart = i + 1;
+    }
+    if (chunkStart < chunk.length) {
+      builder.add(Uint8List.sublistView(chunk, chunkStart));
+      if (builder.length > _maxComicPageCacheHeaderBytes) return null;
+    }
+    offset += chunk.length;
+  }
+  if (builder.isNotEmpty) {
+    final trimmed = _trimComicLineBytes(builder.takeBytes());
+    if (trimmed.isNotEmpty) {
+      try {
+        return (line: utf8.decode(trimmed), endOffset: fileLength);
+      } on FormatException {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+Future<
+  ({
+    int offset,
+    int index,
+    int chapterId,
+    String stamp,
+    List<ComicReaderPage> pages,
+  })?
+>
+_findLastComicCacheEntry(
+  RandomAccessFile raf,
+  int startOffset,
+  int fileLength,
+  List<int> prefixBytes,
+  List<NovelChapter> chapters,
+  bool Function()? cancelled,
+) async {
+  ({
+    int offset,
+    int index,
+    int chapterId,
+    String stamp,
+    List<ComicReaderPage> pages,
+  })?
+  tryDecode(Uint8List lineBytes, int lineStart) {
+    final trimmed = _trimComicLineBytes(lineBytes);
+    if (trimmed.isEmpty || !_bytesStartWith(trimmed, prefixBytes)) return null;
+    final Object? raw;
+    try {
+      raw = _comicJsonUtf8Decoder.convert(trimmed);
+    } on FormatException {
+      return null;
+    }
+    final decoded = _decodeComicPageCacheEntry(raw, chapters);
+    if (decoded == null) return null;
+    return (
+      offset: lineStart,
+      index: decoded.index,
+      chapterId: decoded.chapterId,
+      stamp: decoded.stamp,
+      pages: decoded.pages,
+    );
+  }
+
+  // Track offsets instead of repeatedly copying the tail of a long line.
+  // Only a possible match spanning chunks requires a second read.
+  var end = fileLength;
+  var lineEnd = end;
+  while (end > startOffset) {
+    if (cancelled?.call() == true) return null;
+    final start = max(startOffset, end - _comicPageCacheChunkBytes);
+    await raf.setPosition(start);
+    final chunk = await raf.read(end - start);
+    if (chunk.length != end - start) return null;
+    for (var i = chunk.length - 1; i >= (start == startOffset ? -1 : 0); i--) {
+      if (i >= 0 && chunk[i] != 0x0A) continue;
+      final lineStart = start + i + 1;
+      final head = Uint8List.sublistView(
+        chunk,
+        i + 1,
+        min(end, lineEnd) - start,
+      );
+      if (lineEnd <= end) {
+        final match = tryDecode(head, lineStart);
+        if (match != null) return match;
+      } else {
+        final trimmed = _trimComicLineBytes(head);
+        if (trimmed.length < prefixBytes.length ||
+            _bytesStartWith(trimmed, prefixBytes)) {
+          await raf.setPosition(lineStart);
+          final match = tryDecode(
+            await raf.read(lineEnd - lineStart),
+            lineStart,
+          );
+          if (match != null) return match;
+        }
+      }
+      lineEnd = start + i;
+    }
+    end = start;
+  }
+  return null;
 }
 
 String _comicPageCacheHeader(int count, String idsHash, String revision) =>

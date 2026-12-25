@@ -22,21 +22,6 @@ enum ReadingDesktopSize {
   double get aspectRatio => previewWidth / previewHeight;
 }
 
-// At most four decoded seasonal images, shared by every card/size/appearance.
-final _artwork = <String, Future<ui.Image>>{};
-Future<ui.Image> _image(ReadingWidgetSnapshot data) {
-  final asset = readingExportArt(data.theme, at: data.localDay);
-  return _artwork.putIfAbsent(asset, () async {
-    final art = await loadReadingArtwork(asset);
-    final codec = await ui.instantiateImageCodec(art.bytes, targetWidth: 600);
-    try {
-      return (await codec.getNextFrame()).image;
-    } finally {
-      codec.dispose();
-    }
-  });
-}
-
 class ReadingDesktopCard extends StatelessWidget {
   const ReadingDesktopCard({
     super.key,
@@ -55,32 +40,24 @@ class ReadingDesktopCard extends StatelessWidget {
   final int quoteCount;
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<ui.Image>(
-    future: _image(data),
-    builder: (context, snapshot) => Semantics(
-      image: true,
-      label: _description(data, quoteText),
-      child: SizedBox(
-        width: size.previewWidth,
-        height: size.previewHeight,
-        child: CustomPaint(
-          painter: _DesktopPainter(
-            data,
-            size,
-            brightness,
-            snapshot.data,
-            quoteText: quoteText ?? '在阅读中留下喜欢的句子',
-            quoteSource: quoteSource,
-            quoteCount: quoteCount,
-          ),
+  Widget build(BuildContext context) => Semantics(
+    image: true,
+    label: _description(data, quoteText),
+    child: SizedBox(
+      width: size.previewWidth,
+      height: size.previewHeight,
+      child: CustomPaint(
+        painter: _DesktopPainter(
+          data,
+          size,
+          brightness,
+          quoteText: quoteText ?? '在阅读中留下喜欢的句子',
+          quoteSource: quoteSource,
+          quoteCount: quoteCount,
         ),
       ),
     ),
   );
-}
-
-Future<void> warmReadingDesktopImages(ReadingWidgetSnapshot snapshot) async {
-  await _image(snapshot);
 }
 
 Future<Uint8List> renderReadingDesktopCard(
@@ -89,7 +66,6 @@ Future<Uint8List> renderReadingDesktopCard(
   required Brightness brightness,
   bool paintQuote = false,
 }) async {
-  final artwork = await _image(data);
   const scale = 2.0;
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder)..scale(scale);
@@ -97,7 +73,6 @@ Future<Uint8List> renderReadingDesktopCard(
     data,
     size,
     brightness,
-    artwork,
     quoteText: paintQuote ? '在阅读中留下喜欢的句子' : null,
   ).paint(canvas, Size(size.previewWidth, size.previewHeight));
   final picture = recorder.endRecording();
@@ -135,8 +110,7 @@ class _DesktopPainter extends CustomPainter {
   _DesktopPainter(
     this.data,
     this.family,
-    this.brightness,
-    this.artwork, {
+    this.brightness, {
     this.quoteText,
     this.quoteSource = '',
     this.quoteCount = 0,
@@ -144,7 +118,6 @@ class _DesktopPainter extends CustomPainter {
   final ReadingWidgetSnapshot data;
   final ReadingDesktopSize family;
   final Brightness brightness;
-  final ui.Image? artwork;
   final String? quoteText;
   final String quoteSource;
   final int quoteCount;
@@ -178,7 +151,7 @@ class _DesktopPainter extends CustomPainter {
         data.skin == ReadingWidgetSkin.seasons ||
         data.design == ReadingWidgetDesign.memory ||
         data.design == ReadingWidgetDesign.quote;
-    if (illustrated && artwork != null) {
+    if (illustrated) {
       final artRect = data.design == ReadingWidgetDesign.quote && !large
           ? rect
           : large
@@ -186,12 +159,12 @@ class _DesktopPainter extends CustomPainter {
           : compact
           ? rect
           : Rect.fromLTWH(size.width * .57, 0, size.width * .43, size.height);
-      paintImage(
-        canvas: canvas,
-        rect: artRect,
-        image: artwork!,
-        fit: BoxFit.cover,
-      );
+      canvas.save();
+      canvas.translate(artRect.left, artRect.top);
+      SeasonLandscape(
+        readingExportArt(data.theme, at: data.localDay),
+      ).paint(canvas, artRect.size);
+      canvas.restore();
       canvas.drawRect(
         artRect,
         Paint()
@@ -412,7 +385,6 @@ class _DesktopPainter extends CustomPainter {
       data != oldDelegate.data ||
       family != oldDelegate.family ||
       brightness != oldDelegate.brightness ||
-      artwork != oldDelegate.artwork ||
       quoteText != oldDelegate.quoteText ||
       quoteSource != oldDelegate.quoteSource ||
       quoteCount != oldDelegate.quoteCount;

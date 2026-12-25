@@ -9,6 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wenku8_flutter/archive_wave.dart';
 import 'package:wenku8_flutter/catalog.dart';
 import 'package:wenku8_flutter/comic_detection.dart';
+import 'package:wenku8_flutter/comic_image_enhancements.dart';
+import 'package:wenku8_flutter/comic_reader_view.dart';
 import 'package:wenku8_flutter/comic_ui.dart';
 import 'package:wenku8_flutter/library_state.dart';
 import 'package:wenku8_flutter/local_books.dart';
@@ -18,6 +20,9 @@ import 'package:wenku8_flutter/offline_cache.dart';
 import 'package:wenku8_flutter/offline_repository.dart';
 import 'package:wenku8_flutter/pages.dart';
 import 'package:wenku8_flutter/reader_catalogue.dart';
+import 'package:wenku8_flutter/reader_illustrations.dart';
+import 'package:wenku8_flutter/reader_sheet_motion.dart';
+import 'package:wenku8_flutter/reader_spine_turn.dart';
 
 final _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
@@ -675,5 +680,374 @@ void main() {
     );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  group('comic page-turn effects and chrome motion', () {
+    ComicPageSequence sequence(int count) => ComicPageSequence([
+      for (var i = 0; i < count; i++)
+        ComicReaderPage(
+          url: 'wenku-local://1610612736/comic-ui-${i + 1}.png',
+          chapterIndex: 0,
+          chapterId: 0x60000901,
+          paragraph: i,
+        ),
+    ]);
+
+    Future<ComicReaderState> pumpReader(
+      WidgetTester tester, {
+      required ComicPageSequence pages,
+      ComicReaderPreferences preferences = const ComicReaderPreferences(),
+      int initialIndex = 0,
+      ValueChanged<ComicReaderPreferences>? onPreferences,
+      ValueChanged<int>? onPage,
+      Size size = const Size(390, 844),
+      bool disableAnimations = false,
+      Size? Function(String url)? sizeResolver,
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var current = preferences;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setHost) => MediaQuery(
+              data: MediaQueryData(
+                disableAnimations: disableAnimations,
+                size: size,
+              ),
+              child: ComicReaderView(
+                title: '翻页测试漫画',
+                pages: pages,
+                initialIndex: initialIndex,
+                preferences: current,
+                onPreferencesChanged: (next) {
+                  onPreferences?.call(next);
+                  setHost(() => current = next);
+                },
+                onPageChanged: onPage ?? (_) {},
+                onExit: () {},
+                loader: (_) async => _png,
+                cache: ReaderIllustrationCache(),
+                sizeResolver: sizeResolver,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      return tester.state<ComicReaderState>(find.byType(ComicReaderView));
+    }
+
+    test('preferences round trip page effect and speed with safe fallbacks', () {
+      const defaults = ComicReaderPreferences();
+      expect(defaults.pageEffect, ReaderPageEffect.slide);
+      expect(defaults.effectivePageEffect, ReaderPageEffect.slide);
+      expect(defaults.pageSpeed, ReaderPageSpeed.normal);
+
+      const custom = ComicReaderPreferences(
+        pageEffect: ReaderPageEffect.paper,
+        pageSpeed: ReaderPageSpeed.quick,
+      );
+      expect(ComicReaderPreferences.decode(custom.encode()), custom);
+      expect(ComicReaderPreferences.fromJson(custom.toJson()), custom);
+      expect(custom.toString(), contains('pageEffect: paper'));
+      expect(custom.toString(), contains('pageSpeed: quick'));
+      expect(
+        custom.copyWith(pageEffect: ReaderPageEffect.fade).pageSpeed,
+        ReaderPageSpeed.quick,
+      );
+
+      final legacy = ComicReaderPreferences.decode(jsonEncode({'mode': 'ltr'}));
+      expect(legacy.pageEffect, ReaderPageEffect.slide);
+      expect(legacy.pageSpeed, ReaderPageSpeed.normal);
+
+      // Staggered paragraph motion and unknown values fall back to slide/normal.
+      final fallback = ComicReaderPreferences.fromJson({
+        'pageEffect': 'staggered',
+        'pageSpeed': 'warp',
+      });
+      expect(fallback.pageEffect, ReaderPageEffect.slide);
+      expect(fallback.effectivePageEffect, ReaderPageEffect.slide);
+      expect(fallback.pageSpeed, ReaderPageSpeed.normal);
+      expect(
+        ComicReaderPreferences.fromJson({
+          'pageEffect': 'cover',
+          'pageSpeed': 'relaxed',
+        }),
+        const ComicReaderPreferences(
+          pageEffect: ReaderPageEffect.cover,
+          pageSpeed: ReaderPageSpeed.relaxed,
+        ),
+      );
+    });
+
+    testWidgets('settings choose page effect and speed', (tester) async {
+      final changes = <ComicReaderPreferences>[];
+      await pumpReader(
+        tester,
+        pages: sequence(3),
+        onPreferences: changes.add,
+        size: const Size(360, 640),
+      );
+      await tester.tapAt(const Offset(180, 320));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('comic-chrome-settings')));
+      await tester.pumpAndSettle();
+      expect(find.text('翻页效果'), findsOneWidget);
+      expect(find.text('翻页速度'), findsOneWidget);
+      expect(find.text('纸页翻动'), findsOneWidget);
+      expect(find.text('渐隐'), findsOneWidget);
+
+      final sheetScroll = find.descendant(
+        of: find.byType(SingleChildScrollView).last,
+        matching: find.byType(Scrollable),
+      );
+      Future<void> tapKey(String key) async {
+        final target = find.byKey(ValueKey(key));
+        await tester.scrollUntilVisible(target, 80, scrollable: sheetScroll);
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tapKey('comic-reader-page-effect-ReaderPageEffect.cover');
+      expect(changes.last.pageEffect, ReaderPageEffect.cover);
+      await tapKey('comic-reader-page-speed-ReaderPageSpeed.quick');
+      expect(changes.last.pageEffect, ReaderPageEffect.cover);
+      expect(changes.last.pageSpeed, ReaderPageSpeed.quick);
+      await tapKey('comic-reader-page-effect-ReaderPageEffect.none');
+      expect(changes.last.pageEffect, ReaderPageEffect.none);
+      expect(find.text('翻页速度'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    for (final mode in [ComicReadingMode.rtl, ComicReadingMode.ltr]) {
+      for (final effect in comicPageEffects) {
+        testWidgets('${effect.name} turns forward in ${mode.name}', (
+          tester,
+        ) async {
+          final reported = <int>[];
+          final state = await pumpReader(
+            tester,
+            pages: sequence(4),
+            preferences: ComicReaderPreferences(mode: mode, pageEffect: effect),
+            onPage: reported.add,
+          );
+          final forwardX = mode == ComicReadingMode.rtl ? 390 / 6 : 390 * 5 / 6;
+          await tester.tapAt(Offset(forwardX, 422));
+          // The page surface also recognizes double tap, so a single tap
+          // commits after the double-tap timeout on the next frame.
+          await tester.pump(const Duration(milliseconds: 350));
+          if (effect == ReaderPageEffect.cover ||
+              effect == ReaderPageEffect.fade) {
+            expect(
+              find.byWidgetPredicate(
+                (widget) => widget is ReaderSheetMotion && widget.active,
+              ),
+              findsWidgets,
+            );
+          } else if (effect == ReaderPageEffect.paper) {
+            expect(
+              find.byWidgetPredicate(
+                (widget) => widget is ReaderSpineTurn && widget.active,
+              ),
+              findsWidgets,
+            );
+          }
+          await tester.pumpAndSettle();
+          expect(reported, [1]);
+          expect(state.currentIndex, 1);
+          expect(tester.takeException(), isNull);
+        });
+      }
+    }
+
+    for (final mode in [ComicReadingMode.rtl, ComicReadingMode.ltr]) {
+      testWidgets('paper follows a drag and commits in ${mode.name}', (
+        tester,
+      ) async {
+        final state = await pumpReader(
+          tester,
+          pages: sequence(3),
+          initialIndex: 1,
+          preferences: ComicReaderPreferences(
+            mode: mode,
+            pageEffect: ReaderPageEffect.paper,
+          ),
+        );
+        final dx = mode == ComicReadingMode.rtl ? 120.0 : -120.0;
+        final gesture = await tester.startGesture(const Offset(195, 422));
+        // Cross the touch slop first, then drag within the sheet.
+        await gesture.moveBy(Offset(dx.sign * 30, 0));
+        await tester.pump();
+        await gesture.moveBy(Offset(dx.sign * 90, 0));
+        await tester.pump();
+        final active = find.byWidgetPredicate(
+          (widget) => widget is ReaderSpineTurn && widget.active,
+        );
+        expect(active, findsWidgets);
+        final leaf = tester.widget<ReaderSpineTurn>(active.first);
+        expect(leaf.single, isTrue);
+        expect(leaf.fromRight, mode == ComicReadingMode.ltr);
+        await gesture.moveBy(Offset(dx, 0));
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(state.currentIndex, 2);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('cover respects split wide spreads and zoom locks paging', (
+      tester,
+    ) async {
+      final wideUrl = 'wenku-local://1610612736/comic-ui-1.png';
+      final sizes = {wideUrl: const Size(200, 100)};
+      final state = await pumpReader(
+        tester,
+        pages: sequence(2),
+        preferences: const ComicReaderPreferences(
+          mode: ComicReadingMode.ltr,
+          spreadMode: ComicSpreadMode.splitLtr,
+          pageEffect: ReaderPageEffect.cover,
+        ),
+        sizeResolver: (url) => sizes[url],
+      );
+      expect(state.currentSlot.half, ComicSpreadHalf.left);
+      await tester.tapAt(const Offset(390 * 5 / 6, 422));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is ReaderSheetMotion && widget.active,
+        ),
+        findsWidgets,
+      );
+      await tester.pumpAndSettle();
+      expect(state.currentSlot.half, ComicSpreadHalf.right);
+      expect(state.currentIndex, 0);
+
+      await tester.tapAt(const Offset(195, 422));
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAt(const Offset(195, 422));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(state.isZoomed, isTrue);
+      await tester.tapAt(const Offset(390 * 5 / 6, 422));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(state.currentIndex, 0);
+      expect(state.currentSlot.half, ComicSpreadHalf.right);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('vertical scroll mode ignores paged effects', (tester) async {
+      final state = await pumpReader(
+        tester,
+        pages: sequence(4),
+        preferences: const ComicReaderPreferences(
+          mode: ComicReadingMode.verticalScroll,
+          pageEffect: ReaderPageEffect.paper,
+        ),
+      );
+      expect(find.byKey(const ValueKey('comic-pager')), findsNothing);
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is ReaderSpineTurn || widget is ReaderSheetMotion,
+        ),
+        findsNothing,
+      );
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -900));
+      await tester.pumpAndSettle();
+      expect(state.currentIndex, greaterThan(0));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('chrome animates in and out without leaving stale bars', (
+      tester,
+    ) async {
+      await pumpReader(tester, pages: sequence(2));
+      expect(find.byKey(const ValueKey('comic-chrome-back')), findsNothing);
+      await tester.tapAt(const Offset(195, 422));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byKey(const ValueKey('comic-chrome-back')), findsOneWidget);
+      final opening = tester.widget<Opacity>(
+        find.byKey(const ValueKey('comic-top-bar-opacity')),
+      );
+      expect(opening.opacity, greaterThan(0));
+      expect(opening.opacity, lessThan(1));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Opacity>(
+              find.byKey(const ValueKey('comic-top-bar-opacity')),
+            )
+            .opacity,
+        1,
+      );
+
+      await tester.tapAt(const Offset(195, 422));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(find.byKey(const ValueKey('comic-chrome-back')), findsOneWidget);
+      expect(
+        tester
+            .widget<Opacity>(
+              find.byKey(const ValueKey('comic-top-bar-opacity')),
+            )
+            .opacity,
+        lessThan(1),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('comic-chrome-back')), findsNothing);
+      expect(find.byKey(const ValueKey('comic-page-indicator')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('reduced motion skips page and chrome animation', (
+      tester,
+    ) async {
+      final reported = <int>[];
+      final state = await pumpReader(
+        tester,
+        pages: sequence(3),
+        preferences: const ComicReaderPreferences(
+          pageEffect: ReaderPageEffect.paper,
+        ),
+        onPage: reported.add,
+        disableAnimations: true,
+      );
+      await tester.tapAt(const Offset(390 / 6, 422));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(state.currentIndex, 1);
+      expect(reported, [1]);
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              (widget is ReaderSpineTurn && widget.active) ||
+              (widget is ReaderSheetMotion && widget.active),
+        ),
+        findsNothing,
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tapAt(const Offset(195, 422));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byKey(const ValueKey('comic-chrome-back')), findsOneWidget);
+      expect(
+        tester
+            .widget<Opacity>(
+              find.byKey(const ValueKey('comic-top-bar-opacity')),
+            )
+            .opacity,
+        1,
+      );
+      await tester.tapAt(const Offset(195, 422));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byKey(const ValueKey('comic-chrome-back')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

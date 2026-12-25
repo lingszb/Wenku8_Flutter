@@ -628,26 +628,24 @@ class _QuoteGeometry {
   };
 }
 
-/// The caller owns the decoded image. One full-width decode serves preview and
-/// export; changing pages never decodes the same illustration again.
+/// Render once per composition. The caller owns the resulting image.
 Future<ui.Image> loadQuoteThemeArt(
   ReadingVisualTheme theme, {
   DateTime? recordedAt,
   DateTime? artAt,
-  AssetBundle? bundle,
 }) async {
-  final artwork = await loadReadingArtwork(
-    readingKeepsakeArt(theme, recordedAt: recordedAt, artAt: artAt),
-    bundle: bundle,
+  final season = readingKeepsakeArt(
+    theme,
+    recordedAt: recordedAt,
+    artAt: artAt,
   );
-  final codec = await ui.instantiateImageCodec(
-    artwork.bytes,
-    targetWidth: 1080,
-  );
+  final recorder = ui.PictureRecorder();
+  SeasonLandscape(season).paint(Canvas(recorder), const Size(1080, 720));
+  final picture = recorder.endRecording();
   try {
-    return (await codec.getNextFrame()).image;
+    return await picture.toImage(1080, 720);
   } finally {
-    codec.dispose();
+    picture.dispose();
   }
 }
 
@@ -1058,13 +1056,17 @@ class _QuoteCardPageState extends State<QuoteCardPage> {
             const SizedBox(height: 16),
             ImageExportActions(
               busy: _busy,
-              ready: _cards.isNotEmpty && _previewReady && (!_watermark || _icon != null),
+              ready:
+                  _cards.isNotEmpty &&
+                  _previewReady &&
+                  (!_watermark || _icon != null),
               paged: _cards.length > 1,
               saveKey: const ValueKey('quote-save-image'),
               shareKey: const ValueKey('quote-share-image'),
               onSave: (token) => _export(false, authorizationToken: token),
               onShare: () => _export(true),
-              onError: (error) => setState(() => _error = gallerySaveFailureMessage(error)),
+              onError: (error) =>
+                  setState(() => _error = gallerySaveFailureMessage(error)),
             ),
             FeatureError(_artworkError ?? _error),
             if (_artworkError != null && _artwork != null)

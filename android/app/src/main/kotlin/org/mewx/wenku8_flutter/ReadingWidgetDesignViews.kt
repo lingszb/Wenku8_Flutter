@@ -2,7 +2,6 @@ package org.mewx.wenku8_flutter
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -37,16 +36,7 @@ internal object ReadingWidgetDesignViews {
                 in 9..11 -> R.drawable.widget_season_autumn
                 else -> R.drawable.widget_season_winter
             }
-            val original = BitmapFactory.decodeResource(context.resources, art)
-            if (original != null) {
-                val ratio = if (family == 2) width / 126f else 116f / height
-                val cw = minOf(original.width, (original.height * ratio).toInt())
-                val ch = minOf(original.height, (original.width / ratio).toInt())
-                val cropped = Bitmap.createBitmap(original, ((original.width-cw)*.8f).toInt(),
-                    ((original.height-ch)*.15f).toInt(), cw, ch)
-                views.setImageViewBitmap(R.id.design_art, cropped)
-                if (cropped !== original) original.recycle()
-            }
+            views.setImageViewResource(R.id.design_art, art)
         }
         if (content.skin != "original") {
             views.setInt(R.id.design_content, "setBackgroundColor", Color.TRANSPARENT)

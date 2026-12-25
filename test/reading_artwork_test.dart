@@ -165,7 +165,7 @@ void main() {
             9 || 10 || 11 => 'autumn',
             _ => 'winter',
           };
-          final expected = 'assets/report/season-$season.png';
+          final expected = 'season:$season';
           expect(readingExportArt(theme, at: DateTime(2020, month)), expected);
           expect(
             readingExportArt(theme, at: DateTime(2020, month), portrait: true),
@@ -192,7 +192,7 @@ void main() {
   test(
     'valid art keeps the exact bytes; missing and corrupt art use one PNG fallback',
     () async {
-      const asset = 'assets/report/season-winter.png';
+      const asset = 'assets/report/optional.png';
       final original = await _png();
       final actual = await loadReadingArtwork(
         asset,
@@ -223,41 +223,30 @@ void main() {
     },
   );
 
-  test('excerpt art decoding uses the same missing-asset fallback', () async {
-    final bundle = _ArtworkBundle(null);
-    final art = await loadQuoteThemeArt(
-      ReadingVisualTheme.constellation,
-      recordedAt: DateTime(2021, 7),
-      bundle: bundle,
-    );
-    try {
-      expect(art.width, 1080);
-      expect(bundle.requested, ['assets/report/season-summer.png']);
-    } finally {
-      art.dispose();
-    }
-  });
-
   test(
-    'all four selected PNG masters are bundled and decode without fallback',
+    'all four seasons render distinct full-width artwork without assets',
     () async {
+      final samples = <int>{};
       for (final month in [4, 7, 10, 1]) {
-        final art = await loadReadingArtwork(
-          readingExportArt(
-            ReadingVisualTheme.editorial,
-            at: DateTime(2020, month),
-          ),
+        final image = await loadQuoteThemeArt(
+          ReadingVisualTheme.editorial,
+          recordedAt: DateTime(2020, month),
         );
-        expect(art.fallback, isFalse);
-        final header = ByteData.sublistView(art.bytes);
-        expect(header.getUint32(16), 1536);
-        expect(header.getUint32(20), 1024);
+        try {
+          expect(image.width, 1080);
+          expect(image.height, 720);
+          final pixels = await image.toByteData();
+          samples.add(pixels!.getUint32(0));
+        } finally {
+          image.dispose();
+        }
       }
+      expect(samples, hasLength(4));
     },
   );
 
   testWidgets(
-    'every legacy moment layout exports a complete PNG with missing optional art',
+    'every legacy moment layout exports a complete PNG without bitmap assets',
     (tester) async {
       final bundle = _ArtworkBundle(null);
       late BuildContext context;
@@ -287,8 +276,7 @@ void main() {
         expect(header.getUint32(20), inInclusiveRange(1, 8192));
         expect(tester.takeException(), isNull, reason: theme.id);
       }
-      expect(bundle.requested, isNotEmpty);
-      expect(bundle.requested.toSet(), {'assets/report/season-winter.png'});
+      expect(bundle.requested, isEmpty);
     },
   );
 

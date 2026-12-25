@@ -15,8 +15,8 @@ const updateRepository = String.fromEnvironment(
   'UPDATE_REPOSITORY',
   defaultValue: 'lingszb/zhijian',
 );
-const currentAppVersion = '0.1.7';
-const currentAppBuild = 12;
+const currentAppVersion = '0.1.8';
+const currentAppBuild = 13;
 
 class ReleaseVersion implements Comparable<ReleaseVersion> {
   const ReleaseVersion(this.major, this.minor, this.patch, [this.build = 0]);
@@ -58,7 +58,9 @@ class InstalledApp {
   final List<String> abis;
   ReleaseVersion? get releaseVersion {
     final parsed = ReleaseVersion.parse(
-      version.endsWith('B') ? version.substring(0, version.length - 1) : version,
+      version.endsWith('B')
+          ? version.substring(0, version.length - 1)
+          : version,
     );
     return parsed == null
         ? null

@@ -17,7 +17,7 @@ String readingExportArt(
     9 || 10 || 11 => 'autumn',
     _ => 'winter',
   };
-  return 'assets/report/season-$season.png';
+  return 'season:$season';
 }
 
 /// One visual family for reports, bookmark cards and reading keepsakes.

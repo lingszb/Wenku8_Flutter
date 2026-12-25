@@ -51,13 +51,13 @@ class ComicPageSequence {
       _chapterCount[page.chapterIndex] =
           i - _chapterStart[page.chapterIndex]! + 1;
       // Coordinates are unique by construction: one paragraph holds one image.
-      _byCoordinate['${page.chapterId}:${page.paragraph}'] = i;
+      _byCoordinate[(page.chapterId, page.paragraph)] = i;
     }
   }
 
   final List<ComicReaderPage> pages;
   final int unreadableChapters;
-  final Map<String, int> _byCoordinate = {};
+  final Map<(int, int), int> _byCoordinate = {};
   final Map<int, int> _chapterStart = {};
   final Map<int, int> _chapterCount = {};
 
@@ -69,7 +69,7 @@ class ComicPageSequence {
 
   /// Exact page index for `(chapterId, paragraph)`, or null when absent.
   int? exactIndexFor(int chapterId, int paragraph) =>
-      _byCoordinate['$chapterId:$paragraph'];
+      _byCoordinate[(chapterId, paragraph)];
 
   /// First global page index of [chapterIndex], or null when this snapshot
   /// has no loaded pages for that chapter. Only complete chapters are ever
@@ -96,7 +96,7 @@ class ComicPageSequence {
     int? chapterIndex,
   }) {
     if (pages.isEmpty) return null;
-    final exact = _byCoordinate['$chapterId:$paragraph'];
+    final exact = _byCoordinate[(chapterId, paragraph)];
     if (exact != null) return exact;
     int? firstLaterInChapter;
     int? lastInChapter;
@@ -453,6 +453,7 @@ class ComicIncrementalSequence {
   bool get isStarted => _started;
   bool get isComplete => _finished;
   int get activeReads => _active;
+  bool get validatingCache => !_cacheReady && _active == 0;
   int get failedChapters =>
       _status.where((s) => s == ComicChapterStatus.failed).length;
   bool get hasPendingChapters => _status.any(

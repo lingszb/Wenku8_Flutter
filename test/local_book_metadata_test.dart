@@ -335,7 +335,7 @@ void main() {
       genre: '',
       summary: '',
       colors: [Colors.brown, Colors.grey],
-      coverUrl: 'assets/report/season-spring.png',
+      coverUrl: 'assets/branding/app-icon.png',
     );
     const current = Novel(
       id: 100,
@@ -344,7 +344,7 @@ void main() {
       genre: '',
       summary: '',
       colors: [Colors.brown, Colors.grey],
-      coverUrl: 'assets/report/season-autumn.png',
+      coverUrl: 'android/app/src/main/res/drawable-nodpi/ic_archive_mark.png',
     );
     Widget page(Novel novel) => MaterialApp(
       home: DetailPage(
@@ -380,8 +380,11 @@ void main() {
           Uint8List.fromList(utf8.encode('第一章 第二卷\n正文。')),
         ),
       );
-      await store.setCover(first.id, 'assets/report/season-spring.png');
-      await store.setCover(second.id, 'assets/report/season-autumn.png');
+      await store.setCover(first.id, 'assets/branding/app-icon.png');
+      await store.setCover(
+        second.id,
+        'android/app/src/main/res/drawable-nodpi/ic_archive_mark.png',
+      );
       final firstCover = store.book(first.id)!.coverUrl;
       final secondCover = store.book(second.id)!.coverUrl;
       final before = (await store.original(first.id)).bytes;
@@ -746,7 +749,7 @@ void main() {
           Uint8List.fromList(utf8.encode('第一章 第二卷\n这里是第二卷正文。')),
         ),
       );
-      await store.setCover(first.id, 'assets/report/season-spring.png');
+      await store.setCover(first.id, 'assets/branding/app-icon.png');
       final combined = await store.saveSeries(
         title: '插图封面合订本',
         volumes: [
@@ -828,7 +831,10 @@ void main() {
       final secondUrl = 'wenku-local://${second.id}/img-1.png';
       await tester.runAsync(() async {
         await store.load();
-        await store.setCover(second.id, 'assets/report/season-autumn.png');
+        await store.setCover(
+          second.id,
+          'android/app/src/main/res/drawable-nodpi/ic_archive_mark.png',
+        );
         await File('${root.path}/${second.id}/img-1.png').writeAsBytes(image);
       });
       await tester.pumpWidget(
